@@ -1,0 +1,204 @@
+---
+title: "CoDev of TEMPERAMENT: Main Script"
+author: ""
+format: html
+editor: visual
+format: 
+  html:
+    code-tools: true
+    code-copy: true
+    code-line-numbers: true
+    code-link: true
+    theme: united
+    highlight-style: tango
+    df-print: paged
+    code-fold: show
+    toc: true
+    toc-float: true
+    self-contained: true
+---
+#Housekeeping
+```{r}
+set.seed(42)
+options(max.print = 2000, width = 120, repr.matrix.max.rows = 600, repr.matrix.max.cols = 210)
+
+library(semTools)
+library(lavaan)
+library(kableExtra)
+library(knitr)
+library(future.apply)
+library(ggridges)
+library(patchwork)
+library(ragg)
+library(showtext)
+library(haven)
+library(tidyverse)
+
+
+availableCores()
+plan(multisession, workers = availableCores() - 1)
+nbrOfWorkers()
+
+```
+#Getting the Data
+```{r}
+df = haven::read_sav("./Data/Evan Temperament and Big Five Codevelopment (11-23-24).sav")
+```
+
+```{r}
+colnames(df)
+EATQC = df |> select(contains("eat"))
+colnames(EATQC) = tolower(colnames(EATQC)) #fixes some of hte mother columns in Wave 3 that are upper-cases
+colnames(EATQC)
+```
+## Checking for NAs
+```{r}
+EATQC_UL = unlist(EATQC)
+summary(EATQC_UL) #Data has already been cleaned for NAs
+```
+# Item Reversals
+
+Mapping from Lawson et al. (assuming these are canonical to the CFP)
+
+
+Effortful Control
+  Activational control - 7R, 18R, 30, 39, 49R
+  Attentional control - 1, 34R, 38R, 41, 59, 61R
+  Inhibitory control - 10R, 14, 26R, 43, 63
+
+Negative Emotionality ###
+ Fear - 32, 35, 40, 46, 51, 57
+ Frustration - 25, 36, 47, 56, 60, 62, 64
+ Aggression - 5, 9, 13, 22, 50, 58
+ Depressed mood - 2R, 11, 20, 29, 37, 55
+ Shyness - 8, 15, 45, 53R
+
+Positive Emotionality ###
+ Surgency (age 10) - 3, 19R, 28R, 42, 48, 52
+ Surgency (age 12-16) - 3, 19R, 28R, 42, 48, 52, 65, 66, 67, 68R, 69, 70, 71, 72
+ Affiliation - 17, 27, 31, 44, 54
+
+### Reverse-score items
+
+```{r}
+# These items need to be reverse-scored: 
+# 2, 7, 10, 18, 19, 26, 28, 34, 38, 49, 61, 68 (ages 12-16)
+
+# Define your vectors
+personroles <- c('c', 'm','d')
+waves <- c('01', '03', '05', '07')
+items <- c("02", "07", "10", "18", "19", "26", "28", "34", "38", "49", "53", "61", "68")
+
+# Create a data frame of all combinations
+
+
+# Generate all combinations
+combinations <- expand.grid( #this will falsely include dad data from waves where it was never taken, 
+  #which we will fix later
+  person = personroles,
+  wave = waves,
+  item = items,
+  stringsAsFactors = FALSE
+)
+
+## now we have a three column dataframe that's the cartesian product of the three sets above.
+
+# Determine the suffix and construct variable names
+combinations <- combinations |>
+  mutate(
+    suffix = ifelse(person == 'c', 'eatq', 'eatc'),
+    old_var = paste0(person, wave, suffix, item),
+    new_var = paste0(old_var, "r")
+  )
+combinations
+
+```
+
+```{r}
+# Handle the special case: exclude the last item for children in wave '01'.
+# We filter out the rows that match the C / 01 / 68 condition!
+
+items_to_exclude <- items[length(items)]  # Last item '68'
+
+combinations <- combinations |>
+  filter(!(person == 'c' & wave == '01' & item == items_to_exclude))
+
+# Keep only existing variables(filters out the aforementioned dad things, etc. )
+existing_vars <- names(EATQC )
+combinations <- combinations |>
+  filter(old_var %in% existing_vars)
+
+# Perform reverse scoring vectorized
+EATQC[combinations$new_var] <- 5 - EATQC[combinations$old_var]
+
+# Remove the old variables (i.e. the columns prior to reversal)
+EATQC <- EATQC[, !names(EATQC) %in% combinations$old_var]
+
+```
+
+## Creating Parcels
+In the CFP, we create composites of parent- and self-rated temperament
+
+### Effortful Control
+```{r}
+# Define the variable codes for each parcel
+parcel_vars <- list(
+  EffortfulControl_Parcel1 = c("01", "07r","59", "14"),
+  EffortfulControl_Parcel2 = c("10r", "26r","30", "49r"),
+  EffortfulControl_Parcel3 = c("18r", "38r", "41", "43"),
+  EffortfulControl_Parcel4 = c("39", "34r", "61r", "63"),
+  
+  ActivationControl_Parcel1 = c("07r","30"),
+  ActivationControl_Parcel2 = c("18r","39"),
+  ActivationControl_Parcel3 = "49r",
+
+  AttentionalControl_Parcel1 = c("01","38r"),
+  AttentionalControl_Parcel2 = c("34r","41"),
+  AttentionalControl_Parcel3 = c("59","61r"),
+  
+  InhibitoryControl_Parcel1 = c("10r","43"),
+  InhibitoryControl_Parcel2 = c("14","26r"),
+  InhibitoryControl_Parcel3 = "63",
+  
+  #"To maximize conceptual overlap with Big Five Neuroticism, we will score NEM using the Fear (6 items),    
+  #Frustration (7 items), and Depressed Mood (6 items) facets"
+  NegativeEmotionality_Parcel1 = ## PAUSING HERE: Need to look up which items go where, etc. 
+
+
+)
+
+ParcelCombinations <- expand.grid(
+  person = personroles,
+  wave = waves,
+  parcel = names(parcel_vars),
+  stringsAsFactors = FALSE
+)
+ParcelCombinations = ParcelCombinations |> filter(!(person=='d' & as.numeric(wave)<5))## have to edit out the dads!
+
+```
+```{r}
+compute_row_means <- function(wave, parcel) {
+  var_codes <- parcel_vars[[parcel]]
+  
+  # Construct variable names for child and mother
+  vars_c <- paste0("c", wave, "eatq", var_codes)
+  vars_m <- paste0("m", wave, "eatc", var_codes)
+  vars <- c(vars_c, vars_m)
+  
+  # Check which variables exist in the dataset
+  existing_vars <- vars[vars %in% names(dat)]
+  
+  if (length(existing_vars) > 0) {
+    # Calculate the row means
+    mean_values <- rowMeans(dat[existing_vars], na.rm = TRUE)
+    # Return a tibble with the new variable name and calculated means
+    new_var <- paste0("ec", wave, "_", parcel)
+    tibble(!!new_var := mean_values)
+  } else {
+    # Return NULL if no variables exist for this combination
+    NULL
+  }
+}
+
+
+```
