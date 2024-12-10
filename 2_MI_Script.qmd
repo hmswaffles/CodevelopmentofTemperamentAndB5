@@ -17,8 +17,9 @@ format:
     toc-float: true
     self-contained: true
 ---
- 
+
 #Housekeeping
+
 ```{r}
 set.seed(42)
 options(max.print = 2000, width = 120, repr.matrix.max.rows = 600, repr.matrix.max.cols = 210)
@@ -55,19 +56,22 @@ head(ParentPersonality)
 colnames(Temperament) = str_replace_all(colnames(Temperament), "parcel", "p")
 colnames(Temperament)
 ```
+
 ```{r}
 expand.grid(c("W01","W03","W04"),"EffortfulControl","parentchild",
             stringsAsFactors = FALSE)
 
 ```
+
 ### To Do:
-- Refactor this into sub functions. 
-- Propogate the TypeOfMeasurementModel Flag
 
-This should be able to generate a configural model with no constraints, then a weak, then a strong, then a strict version. 
+-   Refactor this into sub functions.
+-   Propogate the TypeOfMeasurementModel Flag
 
-ONCE THAT's DONE::
-- FitConfigural: Autogens Configural and Weak models, fits both, and systematically frees the constraints in the Weak until there is a delta CFI of <.01
+This should be able to generate a configural model with no constraints, then a weak, then a strong, then a strict version.
+
+ONCE THAT's DONE:: - FitConfigural: Autogens Configural and Weak models, fits both, and systematically frees the constraints in the Weak until there is a delta CFI of \<.01
+
 ```{r}
 GenerateBasicMeasurementModel <- function(TypeOfMeasurementModel,
                                           LatentVariableName,
