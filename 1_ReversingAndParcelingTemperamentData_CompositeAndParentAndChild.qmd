@@ -1,5 +1,5 @@
 ---
-title: "CoDev of TEMPERAMENT: Main Script"
+title: "CoDev of TEMPERAMENT: First Data Porcessing Script"
 author: ""
 format: html
 editor: visual
@@ -34,6 +34,7 @@ library(ragg)
 library(showtext)
 library(haven)
 library(tidyverse)
+library(psych)
 
 
 availableCores()
@@ -60,6 +61,23 @@ summary(EATQC_UL) #Data has already been cleaned for NAs
 ```
 # Item Reversals
 
+## Item descriptives
+```{r}
+EATQCb = df |> select(contains("eat"))
+head(EATQCb)
+psych::describe(subset(EATQCb,))
+psych::describe(subset(EATQCb,)) |> arrange(sd)
+#c07eatq58 may not be working properly, min =1, max = 3, mean = 1.11, sd = .34, median =1
+d07eatc13
+```
+
+```{r}
+
+```
+
+
+
+
 Mapping from Lawson et al. (assuming these are canonical to the CFP)
 
 
@@ -80,7 +98,7 @@ Positive Emotionality ###
  Surgency (age 12-16) - 3, 19R, 28R, 42, 48, 52, 65, 66, 67, 68R, 69, 70, 71, 72
  Affiliation - 17, 27, 31, 44, 54
 
-### Reverse-scoring the items
+## Reverse-scoring the items
 
 ```{r}
 #These items need to be reverse-scored: 
@@ -141,7 +159,125 @@ EATQC[combinations$new_var] <- 5 - EATQC[combinations$old_var]
 EATQC <- EATQC[, !names(EATQC) %in% combinations$old_var]
 
 ```
+# Alpha analyses (part 2):: TO DO TABLE RESULTS
 
+Effortful Control
+  Activational control - 7R, 18R, 30, 39, 49R
+  Attentional control - 1, 34R, 38R, 41, 59, 61R
+  Inhibitory control - 10R, 14, 26R, 43, 63
+
+Negative Emotionality ###
+ Fear - 32, 35, 40, 46, 51, 57
+ Frustration - 25, 36, 47, 56, 60, 62, 64
+ Aggression - 5, 9, 13, 22, 50, 58
+ Depressed mood - 2R, 11, 20, 29, 37, 55
+ Shyness - 8, 15, 45, 53R
+
+Positive Emotionality ###
+ Surgency (age 10) - 3, 19R, 28R, 42, 48, 52
+ Surgency (age 12-16) - 3, 19R, 28R, 42, 48, 52, 65, 66, 67, 68R, 69, 70, 71, 72
+ Affiliation - 17, 27, 31, 44, 54
+
+```{r}
+personroles <- c('c', 'm','d')
+waves <- c('01', '03', '05', '07')
+EC_Items<- c("7r", "18r", "30", "39", "49r","1", "34R", "38R"," 41","59", "61R","10R","14", "26R"," 43","63")  
+COMBOS =expand.grid(prefix = personroles, 
+                        wave = waves,
+                        stringsAsFactors = FALSE)
+
+result_list <- list()
+
+compute_descriptive_stats <- function(df, personroles, waves, EC_Items, NumberOfFacets) {
+  
+  # Create combinations of person roles and waves
+  COMBOS <- expand.grid(prefix = personroles, wave = waves, stringsAsFactors = FALSE)
+  
+  # Create a list to store results
+  result_list <- list()
+  
+  # Iterate over each combination of person role and wave
+  for(i in 1:nrow(COMBOS)) {
+    # Extract prefix and wave
+    prefix <- COMBOS$prefix[i]
+    wave <- COMBOS$wave[i]
+    
+    # Create the item prefix for filtering columns
+    item_prefix <- paste0(prefix, wave, ifelse(prefix == "c", "eatq", "eatc"))
+    
+    # Filter columns that match the EC items for the current person-wave combination
+    EC_Cols <- paste0(item_prefix, EC_Items)
+    existing_cols <- EC_Cols[EC_Cols %in% names(df)]
+    
+    # Skip if there's no valid data (either no rows or no columns)
+    if (length(existing_cols) == 0) {
+      next
+    }
+    
+    subset_data <- df %>%
+      select(all_of(existing_cols)) # %>%
+      #na.omit() # Remove rows with NAs
+    
+    # Skip if there are no valid rows after omitting NAs
+    if (nrow(subset_data) == 0) {
+      next
+    }
+    
+    # Descriptive statistics, immediately convert to data frame
+    descriptives <- as.data.frame(describe(subset_data)) %>%
+      rownames_to_column(var = "item")
+    
+    # Omega total (check if there are at least 3 items for omega calculation)
+    omega_total <- if (ncol(subset_data) >= 3) {
+      omega(subset_data,nfactors = NumberOfFacets, check.keys=FALSE)$omega.tot
+    } else {
+      NA
+    }
+    
+    # Cronbach's alpha
+    alpha_reliability <- if (ncol(subset_data) >= 2) {
+      alpha(subset_data,check.keys=FALSE)$total$raw_alpha
+    } else {
+      NA
+    }
+    
+    # Item-total correlations
+    item_total_cor <- if (ncol(subset_data) >= 2) {
+      apply(subset_data, 2, function(x) cor(x, rowSums(subset_data), use = "complete.obs"))
+    } else {
+      rep(NA, ncol(subset_data))
+    }
+    
+    # Add omega, alpha, item-total correlations, and person_wave info to descriptives data frame
+    descriptives <- descriptives %>%
+      mutate(
+        omega_total = omega_total,
+        alpha_reliability = alpha_reliability,
+        item_total_cor = item_total_cor,
+        person_wave = paste0(prefix, wave)
+      )
+    
+    # Add to results list
+    result_list[[paste0(prefix, wave)]] <- descriptives
+  }
+  
+  # Combine the list of data frames into one data frame
+  combined_results <- bind_rows(result_list)
+  
+  return(combined_results)
+}
+
+combined_results <- compute_descriptive_stats(EATQC, personroles, waves, EC_Items)
+
+
+combined_results
+c01eatq49r
+ d05eatc18r 
+ m07eatc18r
+ d07eatc18r 
+?omega
+combined_results |> filter(item %in% c("c01eatq49r","d05eatc18r","m07eatc18r","d07eatc18r"))
+```
 # Creating Parcels
 In the CFP, we create composites of parent- and self-rated temperament
 
@@ -249,60 +385,93 @@ ParcelCombinations
 ```
 ## Computing Parcels
 ```{r}
-compute_row_means <- function(wave, parcel) {
-  var_codes <- parcel_vars[[parcel]]
+# Load necessary libraries
+library(dplyr)
+library(psych)
 
-  # Identify child, mother, and father variables for this wave and parcel
-  vars_c <- paste0("c", wave, "eatq", var_codes)
-  vars_m <- paste0("m", wave, "eatc", var_codes)
-  vars_d <- paste0("d", wave, "eatc", var_codes)
-
-  # Check what exists in EATQC
-  existing_c <- vars_c[vars_c %in% names(EATQC)]
-  existing_m <- vars_m[vars_m %in% names(EATQC)]
-  existing_d <- vars_d[vars_d %in% names(EATQC)]
-  #print(existing_c)
-  #print(existing_m)
-  #print(existing_d)
-  # Compute desired composites:
-
-  #print('yo')
-  # 1) Parent + Child mean:
-  parent_child_vars <- c(existing_c, existing_m, existing_d)
-  #print(parent_child_vars)
-  parent_child_mean <- if (length(parent_child_vars) > 0) {
-    rowMeans(EATQC[parent_child_vars], na.rm = TRUE)
-  } else {
-    NA
+# Define the function
+compute_descriptive_stats <- function(df, personroles, waves, EC_Items) {
+  
+  # Create combinations of person roles and waves
+  COMBOS <- expand.grid(prefix = personroles, wave = waves, stringsAsFactors = FALSE)
+  
+  # Create a list to store results
+  result_list <- list()
+  
+  # Iterate over each combination of person role and wave
+  for(i in 1:nrow(COMBOS)) {
+    # Extract prefix and wave
+    prefix <- COMBOS$prefix[i]
+    wave <- COMBOS$wave[i]
+    
+    # Create the item prefix for filtering columns
+    item_prefix <- paste0(prefix, wave, ifelse(prefix == "c", "eatq", "eatc"))
+    
+    # Filter columns that match the EC items for the current person-wave combination
+    EC_Cols <- paste0(item_prefix, EC_Items)
+    existing_cols <- EC_Cols[EC_Cols %in% names(df)]
+    
+    # Skip if there's no valid data (either no rows or no columns)
+    if (length(existing_cols) == 0) {
+      next
+    }
+    
+    subset_data <- df %>%
+      select(all_of(existing_cols)) %>%
+      na.omit() # Remove rows with NAs
+    
+    # Skip if there are no valid rows after omitting NAs
+    if (nrow(subset_data) == 0) {
+      next
+    }
+    
+    # Descriptive statistics
+    descriptives <- describe(subset_data)
+    
+    # Omega total (check if there are at least 3 items for omega calculation)
+    omega_total <- if (ncol(subset_data) >= 3) {
+      omega(subset_data)$omega.tot
+    } else {
+      NA
+    }
+    
+    # Cronbach's alpha
+    alpha_reliability <- if (ncol(subset_data) >= 2) {
+      alpha(subset_data)$total$raw_alpha
+    } else {
+      NA
+    }
+    
+    # Item-total correlations
+    item_total_cor <- if (ncol(subset_data) >= 2) {
+      apply(subset_data, 2, function(x) cor(x, rowSums(subset_data), use = "complete.obs"))
+    } else {
+      NA
+    }
+    
+    # Store results in the list
+    result_list[[paste0(prefix, wave)]] <- list(
+      descriptives = descriptives,
+      omega_total = omega_total,
+      alpha_reliability = alpha_reliability,
+      item_total_cor = item_total_cor
+    )
   }
-
-  # 2) Child-only mean:
-  child_mean <- if (length(existing_c) > 0) {
-    rowMeans(EATQC[existing_c], na.rm = TRUE)
-  } else {
-    NA
-  }
-
-  # 3) Mom + Dad  mean:
-  parents_vars <- c(existing_m, existing_d)
-  #print(parents_vars)
-  mom_dad_mean <- if (length(parents_vars) > 0) {
-    rowMeans(EATQC[parents_vars], na.rm = TRUE)
-  } else {
-    NA
-  }
-
-  # Return all in a single tibble
-  # new_var is not needed now, since we have multiple columns
-  tibble(
-    FAMID = df$FAMID,
-    wave = wave,
-    parcel = parcel,
-    parentchild = parent_child_mean,
-    child = child_mean,
-    momdad = mom_dad_mean
-  )
+  
+  return(result_list)
 }
+
+# Define the variables
+personroles <- c('c', 'm', 'd')
+waves <- c('01', '03', '05', '07')
+EC_Items <- c("7r", "18r", "30", "39", "49r", "1", "34R", "38R", "41", "59", "61R", "10R", "14", "26R", "43", "63")
+
+# Call the function with your dataframe
+result_list <- compute_descriptive_stats(EATQC, personroles, waves, EC_Items)
+
+# Print the results
+result_list
+
 
 test = compute_row_means("01",'EC_parcel1')
 ```
