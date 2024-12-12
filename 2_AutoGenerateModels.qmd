@@ -1,0 +1,347 @@
+---
+title: "CoDev of TEMPERAMENT: Model Auto Generation"
+author: ""
+format: html
+editor: visual
+format: 
+  html:
+    code-tools: true
+    code-copy: true
+    code-line-numbers: true
+    code-link: true
+    theme: united
+    highlight-style: tango
+    df-print: paged
+    code-fold: show
+    toc: true
+    toc-float: true
+    self-contained: true
+---
+
+#Housekeeping
+
+```{r}
+set.seed(42)
+options(max.print = 2000, width = 120, repr.matrix.max.rows = 600, repr.matrix.max.cols = 210)
+
+library(semTools)
+library(lavaan)
+library(kableExtra)
+library(knitr)
+library(future.apply)
+library(ggridges)
+library(patchwork)
+library(ragg)
+library(showtext)
+library(haven)
+library(tidyverse)
+library(psych)
+
+
+availableCores()
+plan(multisession, workers = availableCores() - 1)
+nbrOfWorkers()
+
+getwd()
+setwd("/Users/evan/Dropbox/Academia/Projects/ParentChildCoDevelopment/CoDevOfTemperament/Analyses_CodeAndData")
+```
+
+```{r}
+Temperament = read.csv("./ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
+Personality = read.csv("../../MainAnalyses/FinalAnalysisPipeline/Data/ParceledData_ZScoredToBaselineWave_6_26_2024.csv")
+```
+
+```{r}
+ParentPersonality = Personality |> select(!starts_with('c'))
+head(ParentPersonality)
+
+colnames(Temperament) = str_replace_all(colnames(Temperament), "parcel", "p")
+colnames(Temperament)[0:100]
+colnames(Personality)[0:100]
+```
+
+```{r}
+Temperament = Temperament |>  select(-X)
+```
+
+
+```{r}
+expand.grid(c("W01","W03","W04"),"EffortfulControl","parentchild",
+            stringsAsFactors = FALSE)
+
+```
+
+### To Do:
+
+-   Refactor this into sub functions.
+-   Propogate the TypeOfMeasurementModel Flag
+
+This should be able to generate a configural model with no constraints, then a weak, then a strong, then a strict version.
+
+ONCE THAT's DONE:: - FitConfigural: Autogens Configural and Weak models, fits both, and systematically frees the constraints in the Weak until there is a delta CFI of \<.01
+
+
+```{r}
+
+# Helper function to generate shortname from ExtraText
+GetShortName <- function(ExtraText) {
+    if (ExtraText == 'parentchild') {
+        return('_pc')
+    } else if (ExtraText == 'child') {
+        return('_ch')
+    } else if (ExtraText == 'momdad') {
+        return('_md')
+    }
+    return('')
+}
+
+
+```
+
+```{r}
+# Create the base grid with all necessary variables
+CreateBaseGrid <- function(WaveList, LatentVariableName, ExtraText, ConstructNameInData) {
+    shortname <- GetShortName(ExtraText)
+    
+    BaseGrid <- expand.grid(
+        Waves = WaveList,
+        LVName = LatentVariableName,
+        ExtraText = ExtraText,
+        stringsAsFactors = FALSE
+    ) |>
+    mutate(
+        LatentVariableNames = str_c(Waves, LVName, shortname, sep = ""),
+        ConstructReferent = ConstructNameInData
+    )
+    
+    return(BaseGrid)
+}
+
+```
+
+```{r}
+# Generate parcel names for a given wave
+GenerateParcelNames <- function(ExtraText, Wave, ConstructReferent, ParcelCount) {
+    str_c(ExtraText, "_", Wave, "_", ConstructReferent, "_p", 1:ParcelCount)
+}
+
+```
+
+```{r}
+# Generate measurement block (latent variable definitions)
+GenerateMeasurementBlock <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
+    BaseGrid |>
+        rowwise() |>
+        mutate(
+            ParcelBlock = {
+                ParcelNames <- GenerateParcelNames(ExtraText, Waves, ConstructReferent, ParcelCount)
+                FirstParcelNA <- paste0("NA*", ParcelNames[1])
+                
+                if (TypeOfMeasurementModel == 'Configural') {
+                    ParcelConstraint <- ""
+                    RemainingParcels <- paste0(ParcelNames[1:ParcelCount], collapse = " + ")
+                } else {
+                    ParcelConstraint <- paste0(FocalPersonPrefix, 'lambda')
+                    RemainingParcels <- paste0(ParcelConstraint, 1:ParcelCount, "*", 
+                                             ParcelNames[1:ParcelCount], collapse = " + ")
+                }
+                
+                paste(FirstParcelNA, RemainingParcels, sep = " + ")
+            }
+        ) |>
+        ungroup() |>
+        mutate(
+            FullBlock = paste(LatentVariableNames, "=~", ParcelBlock)
+        ) |>
+        pull(FullBlock)
+}
+
+```
+
+```{r}
+# Generate latent means block
+GenerateMeansBlock <- function(BaseGrid) {
+    BaseGrid |>
+        mutate(
+            MeansBlock = paste(LatentVariableNames, "~ 0")
+        ) |>
+        pull(MeansBlock)
+}
+
+```
+
+```{r}
+# Generate latent variances block
+GenerateVariancesBlock <- function(BaseGrid) {
+    BaseGrid |>
+        mutate(
+            VarBlock = paste0(LatentVariableNames, " ~~ 1*", LatentVariableNames)
+        ) |>
+        pull(VarBlock)
+}
+
+```
+
+```{r}
+# Generate parcel intercepts block
+GenerateParcelIntercepts <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
+    BaseGrid |>
+        rowwise() |>
+        mutate(
+            InterceptBlock = {
+                ParcelNames <- GenerateParcelNames(ExtraText, Waves, ConstructReferent, ParcelCount)
+                sapply(1:ParcelCount, function(i) {
+                    InterceptConstraint <- if(TypeOfMeasurementModel %in% c('Configural', 'Weak')) {
+                        ""
+                    } else {
+                        paste0(FocalPersonPrefix, 'intercept', i, '*')
+                    }
+                    paste0(ParcelNames[i], " ~ ", InterceptConstraint, "1")
+                }) |> paste(collapse = "\n")
+            }
+        ) |>
+        pull(InterceptBlock) |>
+        paste(collapse = "\n")
+}
+
+```
+
+```{r}
+# Generate parcel variances block
+GenerateParcelVariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
+    BaseGrid |>
+        rowwise() |>
+        mutate(
+            VarianceBlock = {
+                ParcelNames <- GenerateParcelNames(ExtraText, Waves, ConstructReferent, ParcelCount)
+                sapply(1:ParcelCount, function(i) {
+                    VarianceConstraint <- if(TypeOfMeasurementModel %in% c('Configural', 'Weak', 'Strong')) {
+                        ""
+                    } else {
+                        paste0(FocalPersonPrefix, 'variance', i, '*')
+                    }
+                    paste0(ParcelNames[i], " ~~ ", VarianceConstraint, ParcelNames[i])
+                }) |> paste(collapse = "\n")
+            }
+        ) |>
+        pull(VarianceBlock) |>
+        paste(collapse = "\n")
+}
+
+```
+
+```{r}
+# Generate parcel covariances block
+GenerateParcelCovariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
+    BaseGrid |>
+        rowwise() |>
+        mutate(
+            CovarianceBlock = {
+                ParcelNames <- GenerateParcelNames(ExtraText, Waves, ConstructReferent, ParcelCount)
+                
+                # Generate covariances for this wave, organized by first parcel
+                wave_covs <- character(0)
+                for(p1 in 1:(ParcelCount-1)) {
+                    # Get all covariances for this first parcel
+                    p1_covs <- sapply((p1+1):ParcelCount, function(p2) {
+                        CovConstraint <- if(TypeOfMeasurementModel %in% c('Configural', 'Weak', 'Strong')) {
+                            ""
+                        } else {
+                            paste0(FocalPersonPrefix, 'cov', p1, p2, '*')
+                        }
+                        paste0(ParcelNames[p1], " ~~ ", CovConstraint, ParcelNames[p2])
+                    }) |> paste(collapse = "\n")
+                    
+                    # Add an extra newline after each p1 group (except the last)
+                    if(p1 < (ParcelCount-1)) {
+                        p1_covs <- paste0(p1_covs, "\n")
+                    }
+                    wave_covs <- c(wave_covs, p1_covs)
+                }
+                
+                # Combine all covariances for this wave
+                wave_covs <- paste(wave_covs, collapse = "\n")
+                
+                # Add an extra newline after each wave's block (except the last wave)
+                if(Waves != last(BaseGrid$Waves)) {
+                    wave_covs <- paste0(wave_covs, "\n\n")
+                }
+                wave_covs
+            }
+        ) |>
+        pull(CovarianceBlock) |>
+        paste(collapse = "\n")
+}
+
+```
+
+```{r}
+
+# Main function that uses all the components
+GenerateBasicMeasurementModel <- function(TypeOfMeasurementModel,
+                                         LatentVariableName,
+                                         WaveList,
+                                         ConstructNameInData,
+                                         ExtraText = "",
+                                         FocalPersonPrefix = "c_",
+                                         ParcelCount = 4) {
+    
+    # Create base grid
+    BaseGrid <- CreateBaseGrid(WaveList, LatentVariableName, ExtraText, ConstructNameInData)
+    
+    # Generate all components
+    return(list(
+        MeasurementBlock = GenerateMeasurementBlock(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount),
+        MeansBlock = GenerateMeansBlock(BaseGrid),
+        VariancesBlock = GenerateVariancesBlock(BaseGrid),
+        ParcelInterceptsBlock = GenerateParcelIntercepts(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount),
+        ParcelVariancesBlock = GenerateParcelVariances(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount),
+        ParcelCovariancesBlock = GenerateParcelCovariances(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount)
+    ))
+}
+
+
+```
+
+```{r}
+GenerateBasicMeasurementModel("Configural",
+                              "EffortfulControl",
+                              c("W01", "W03", "W04"),
+                              "EC",
+                              "parentchild",
+                              "c",
+                              4)
+```
+
+```{r}
+
+FormatLavaanString <- function(model_blocks) {
+    paste(
+        "# Measurement Model",
+        paste(model_blocks$MeasurementBlock, collapse = "\n"),
+        "\n# Latent Variable Means",
+        paste(model_blocks$MeansBlock, collapse = "\n"),
+        "\n# Latent Variable Variances",
+        paste(model_blocks$VariancesBlock, collapse = "\n"),
+        "\n# Parcel Intercepts",
+        model_blocks$ParcelInterceptsBlock,
+        "\n# Parcel Variances",
+        model_blocks$ParcelVariancesBlock,
+        "\n# Parcel Covariances",
+        model_blocks$ParcelCovariancesBlock,
+        sep = "\n"
+    )
+}
+```
+
+```{r}
+Blocks = GenerateBasicMeasurementModel("Strong",
+                              "EffortfulControl",
+                              c("W01", "W03", "W04"),
+                              "EC",
+                              "parentchild",
+                              "c",
+                              4)
+  
+cat(FormatLavaanString(Blocks))
+```

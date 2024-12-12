@@ -17,8 +17,9 @@ format:
     toc-float: true
     self-contained: true
 ---
- 
+
 #Housekeeping
+
 ```{r}
 set.seed(42)
 options(max.print = 2000, width = 120, repr.matrix.max.rows = 600, repr.matrix.max.cols = 210)
@@ -42,7 +43,9 @@ plan(multisession, workers = availableCores() - 1)
 nbrOfWorkers()
 
 ```
+
 #Getting the Data
+
 ```{r}
 df = haven::read_sav("./Data/Evan Temperament and Big Five Codevelopment (11-23-24).sav")
 ```
@@ -52,16 +55,20 @@ colnames(df)
 EATQC = df |> select(contains("eat"))
 colnames(EATQC) = tolower(colnames(EATQC)) #fixes some of the mother and child columns in Wave 3 whose names have upper-cased letters
 EATQC$FAMID = df$FAMID
-colnames(EATQC)
+#colnames(EATQC)
 ```
+
 ## Checking for NAs
+
 ```{r}
 EATQC_UL = unlist(EATQC)
 summary(EATQC_UL) #Data has already been cleaned for NAs
 ```
+
 # Item Reversals
 
 ## Item descriptives
+
 ```{r}
 EATQCb = df |> select(contains("eat"))
 head(EATQCb)
@@ -75,28 +82,13 @@ d07eatc13
 
 ```
 
-
-
-
 Mapping from Lawson et al. (assuming these are canonical to the CFP)
 
+Effortful Control Activational control - 7R, 18R, 30, 39, 49R Attentional control - 1, 34R, 38R, 41, 59, 61R Inhibitory control - 10R, 14, 26R, 43, 63
 
-Effortful Control
-  Activational control - 7R, 18R, 30, 39, 49R
-  Attentional control - 1, 34R, 38R, 41, 59, 61R
-  Inhibitory control - 10R, 14, 26R, 43, 63
+Negative Emotionality \### Fear - 32, 35, 40, 46, 51, 57 Frustration - 25, 36, 47, 56, 60, 62, 64 Aggression - 5, 9, 13, 22, 50, 58 Depressed mood - 2R, 11, 20, 29, 37, 55 Shyness - 8, 15, 45, 53R
 
-Negative Emotionality ###
- Fear - 32, 35, 40, 46, 51, 57
- Frustration - 25, 36, 47, 56, 60, 62, 64
- Aggression - 5, 9, 13, 22, 50, 58
- Depressed mood - 2R, 11, 20, 29, 37, 55
- Shyness - 8, 15, 45, 53R
-
-Positive Emotionality ###
- Surgency (age 10) - 3, 19R, 28R, 42, 48, 52
- Surgency (age 12-16) - 3, 19R, 28R, 42, 48, 52, 65, 66, 67, 68R, 69, 70, 71, 72
- Affiliation - 17, 27, 31, 44, 54
+Positive Emotionality \### Surgency (age 10) - 3, 19R, 28R, 42, 48, 52 Surgency (age 12-16) - 3, 19R, 28R, 42, 48, 52, 65, 66, 67, 68R, 69, 70, 71, 72 Affiliation - 17, 27, 31, 44, 54
 
 ## Reverse-scoring the items
 
@@ -159,24 +151,14 @@ EATQC[combinations$new_var] <- 5 - EATQC[combinations$old_var]
 EATQC <- EATQC[, !names(EATQC) %in% combinations$old_var]
 
 ```
+
 # Alpha analyses (part 2):: TO DO TABLE RESULTS
 
-Effortful Control
-  Activational control - 7R, 18R, 30, 39, 49R
-  Attentional control - 1, 34R, 38R, 41, 59, 61R
-  Inhibitory control - 10R, 14, 26R, 43, 63
+Effortful Control Activational control - 7R, 18R, 30, 39, 49R Attentional control - 1, 34R, 38R, 41, 59, 61R Inhibitory control - 10R, 14, 26R, 43, 63
 
-Negative Emotionality ###
- Fear - 32, 35, 40, 46, 51, 57
- Frustration - 25, 36, 47, 56, 60, 62, 64
- Aggression - 5, 9, 13, 22, 50, 58
- Depressed mood - 2R, 11, 20, 29, 37, 55
- Shyness - 8, 15, 45, 53R
+Negative Emotionality \### Fear - 32, 35, 40, 46, 51, 57 Frustration - 25, 36, 47, 56, 60, 62, 64 Aggression - 5, 9, 13, 22, 50, 58 Depressed mood - 2R, 11, 20, 29, 37, 55 Shyness - 8, 15, 45, 53R
 
-Positive Emotionality ###
- Surgency (age 10) - 3, 19R, 28R, 42, 48, 52
- Surgency (age 12-16) - 3, 19R, 28R, 42, 48, 52, 65, 66, 67, 68R, 69, 70, 71, 72
- Affiliation - 17, 27, 31, 44, 54
+Positive Emotionality \### Surgency (age 10) - 3, 19R, 28R, 42, 48, 52 Surgency (age 12-16) - 3, 19R, 28R, 42, 48, 52, 65, 66, 67, 68R, 69, 70, 71, 72 Affiliation - 17, 27, 31, 44, 54
 
 ```{r}
 personroles <- c('c', 'm','d')
@@ -267,7 +249,7 @@ compute_descriptive_stats <- function(df, personroles, waves, EC_Items, NumberOf
   return(combined_results)
 }
 
-combined_results <- compute_descriptive_stats(EATQC, personroles, waves, EC_Items)
+combined_results <- compute_descriptive_stats(EATQC, personroles, waves, EC_Items,3)
 
 
 combined_results
@@ -278,7 +260,9 @@ c01eatq49r
 ?omega
 combined_results |> filter(item %in% c("c01eatq49r","d05eatc18r","m07eatc18r","d07eatc18r"))
 ```
+
 # Creating Parcels
+
 In the CFP, we create composites of parent- and self-rated temperament
 
 ```{r}
@@ -297,20 +281,17 @@ length(NEM_Items)
 2
 
 ```
-$`1`
-[1] "56" "46" "29" "20" "11"
 
-$`2`
-[1] "36" "25" "37" "47" "51"
+\$`1` \[1\] "56" "46" "29" "20" "11"
 
-$`3`
-[1] "62" "35" "2R" "40" "32"
+\$`2` \[1\] "36" "25" "37" "47" "51"
 
-$`4`
-[1] "55" "57" "64" "60"
+\$`3` \[1\] "62" "35" "2R" "40" "32"
 
+\$`4` \[1\] "55" "57" "64" "60"
 
 ### Parcel map
+
 ```{r}
 # Define the variable codes for each parcel
 parcel_vars <- list(
@@ -329,11 +310,11 @@ parcel_vars <- list(
   
   Inhibitory_parcel1 = c("10r","43"),
   Inhibitory_parcel2 = c("14","26r"),
-  Inhibitory_Parcel3 = "63",
+  Inhibitory_parcel3 = "63",
   
   
   #"To maximize conceptual overlap with Big Five Neuroticism, we will score NEM using the Fear (6 items),    
-  #Frustration (7 items), and Depressed Mood (6 items) facets"
+  # Frustration (7 items), and Depressed Mood (6 items) facets"
   # Fear - 32, 35, 40, 46, 51, 57
   # Frustration - 25, 36, 47, 56, 60, 62, 64
   # Depressed mood - 2R, 11, 20, 29, 37, 55
@@ -383,98 +364,72 @@ ParcelCombinations <- expand.grid(
 #ParcelCombinations = ParcelCombinations[c('wave','parcel')]
 ParcelCombinations
 ```
+
 ## Computing Parcels
+
 ```{r}
-# Load necessary libraries
-library(dplyr)
-library(psych)
 
-# Define the function
-compute_descriptive_stats <- function(df, personroles, waves, EC_Items) {
-  
-  # Create combinations of person roles and waves
-  COMBOS <- expand.grid(prefix = personroles, wave = waves, stringsAsFactors = FALSE)
-  
-  # Create a list to store results
-  result_list <- list()
-  
-  # Iterate over each combination of person role and wave
-  for(i in 1:nrow(COMBOS)) {
-    # Extract prefix and wave
-    prefix <- COMBOS$prefix[i]
-    wave <- COMBOS$wave[i]
-    
-    # Create the item prefix for filtering columns
-    item_prefix <- paste0(prefix, wave, ifelse(prefix == "c", "eatq", "eatc"))
-    
-    # Filter columns that match the EC items for the current person-wave combination
-    EC_Cols <- paste0(item_prefix, EC_Items)
-    existing_cols <- EC_Cols[EC_Cols %in% names(df)]
-    
-    # Skip if there's no valid data (either no rows or no columns)
-    if (length(existing_cols) == 0) {
-      next
-    }
-    
-    subset_data <- df %>%
-      select(all_of(existing_cols)) %>%
-      na.omit() # Remove rows with NAs
-    
-    # Skip if there are no valid rows after omitting NAs
-    if (nrow(subset_data) == 0) {
-      next
-    }
-    
-    # Descriptive statistics
-    descriptives <- describe(subset_data)
-    
-    # Omega total (check if there are at least 3 items for omega calculation)
-    omega_total <- if (ncol(subset_data) >= 3) {
-      omega(subset_data)$omega.tot
-    } else {
-      NA
-    }
-    
-    # Cronbach's alpha
-    alpha_reliability <- if (ncol(subset_data) >= 2) {
-      alpha(subset_data)$total$raw_alpha
-    } else {
-      NA
-    }
-    
-    # Item-total correlations
-    item_total_cor <- if (ncol(subset_data) >= 2) {
-      apply(subset_data, 2, function(x) cor(x, rowSums(subset_data), use = "complete.obs"))
-    } else {
-      NA
-    }
-    
-    # Store results in the list
-    result_list[[paste0(prefix, wave)]] <- list(
-      descriptives = descriptives,
-      omega_total = omega_total,
-      alpha_reliability = alpha_reliability,
-      item_total_cor = item_total_cor
-    )
+compute_row_means <- function(wave, parcel) {
+  var_codes <- parcel_vars[[parcel]]
+
+  # Construct variable names for child, mother, and father
+  vars_c <- paste0("c", wave, "eatq", var_codes)
+  vars_m <- paste0("m", wave, "eatc", var_codes)
+  vars_d <- paste0("d", wave, "eatc", var_codes)
+
+  # Check which variables exist in EATQC
+  existing_c <- intersect(vars_c, names(EATQC))
+  existing_m <- intersect(vars_m, names(EATQC))
+  existing_d <- intersect(vars_d, names(EATQC))
+
+  # Compute composites
+
+  # 1) Parent + Child mean
+  parent_child_vars <- c(existing_c, existing_m, existing_d)
+  parent_child_mean <- if (length(parent_child_vars) > 0) {
+    rowMeans(EATQC[parent_child_vars], na.rm = TRUE)
+  } else {
+    print("P-C Failure:")
+    print("C:" + vars_c)
+    print("M:" + vars_m)
+    print("D:" + vars_d)
+    NA
   }
-  
-  return(result_list)
+
+  # 2) Child-only mean
+  child_mean <- if (length(existing_c) > 0) {
+    rowMeans(EATQC[existing_c], na.rm = TRUE)
+  } else {
+    print("C failure:")
+    print("C:" + vars_c)
+    NA
+  }
+
+  # 3) (Mom + Dad)/2 mean
+  parents_vars <- c(existing_m, existing_d)
+  mom_dad_mean <- if (length(parents_vars) > 0) {
+    rowMeans(EATQC[parents_vars], na.rm = TRUE)
+  } else {
+     print("M-D failure:")
+    print("M:" + vars_m)
+    print("D:" + vars_d)
+    NA
+  }
+
+  # Return all in a single tibble
+  tibble(
+    FAMID = EATQC$FAMID,
+    wave = wave,
+    parcel = parcel,
+    parent_child_mean = parent_child_mean,
+    child_mean = child_mean,
+    mom_dad_mean = mom_dad_mean
+  )
 }
-
-# Define the variables
-personroles <- c('c', 'm', 'd')
-waves <- c('01', '03', '05', '07')
-EC_Items <- c("7r", "18r", "30", "39", "49r", "1", "34R", "38R", "41", "59", "61R", "10R", "14", "26R", "43", "63")
-
-# Call the function with your dataframe
-result_list <- compute_descriptive_stats(EATQC, personroles, waves, EC_Items)
-
-# Print the results
-result_list
-
 
 test = compute_row_means("01",'EC_parcel1')
 ```
+
 ```{r}
 test |> filter(FAMID==5012)
 ```
@@ -485,16 +440,31 @@ Result <- pmap_dfr(
   list(wave = ParcelCombinations$wave, parcel = ParcelCombinations$parcel),
   compute_row_means
 )
+
+
 Result
 ```
 
 ```{r}
-Result |> filter(FAMID==5012,
+#spot checking on of the mom-dad NAns
+df |> filter(FAMID==5057) |> select('m01eatc01',
+                                    'm01eatc07',
+                                    'm01eatc59',
+                                    'm01eatc14')
+
+#works as expected
+```
+
+```{r}
+Result |> filter(FAMID==5057,
                  wave=="01",
                  parcel == "EC_parcel1")
 
+Result
 ```
+
 ## Formatting and Writing to CSV
+
 ```{r}
 
 # Now pivot wider:
@@ -502,15 +472,88 @@ Result_wide <- Result |>
   pivot_wider(
     id_cols = FAMID,
     names_from = c(wave, parcel),  # wave and parcel identify columns
-    values_from = c(parentchild, child, momdad), 
+    values_from = c(parent_child_mean, child_mean, mom_dad_mean), 
     names_sep = "_"
   )
 
-Result_wide 
-Results =  Result_wide |> rename_with(~ sub("_(.*)", "_W\\1", .))
+head(Result_wide)
+Results =  Result_wide |> 
+              rename_with(~ str_replace_all(., "parcel", "p")) |> 
+              rename_with(~ sub("_0(.*)", "_W\\1", .))
+  
+  
+head(Results)
 #colnames(Results)
 head(Results)
 head(df)
 FinalBaseDataFrame = df|> select(1:11) |>left_join(Results, by = "FAMID") 
-write.csv(FinalBaseDataFrame,"ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_6_2024.csv")
+write.csv(FinalBaseDataFrame,"ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
+```
+
+## Z-Scoring to baseline wave
+
+```{r}
+Results_long = Results |>
+  pivot_longer(
+    cols = -FAMID,
+    names_to = "varname",
+    values_to = "value"
+  ) |>
+  # Extract wave using regex
+  mutate(wave = str_extract(varname, "W\\d+"),
+         prefix = str_extract(varname, ".*(?=_W\\d+)"),
+         postfix = str_extract(varname, "(?<=W\\d_).*")) |>
+  mutate(wave = as.integer(str_remove(wave, "W")))
+
+```
+
+```{r}
+#this step is sorta superflouous but good practice. because of the compositing, every thing's baseline wave is wave 1
+# Step 2: Identify the earliest available wave for each FAMID, prefix, and postfix
+# This is the baseline wave (not necessarily W1, could be W5 if W1 and W3 are missing)
+baseline_info <- Results_long  |> 
+  filter(!is.na(value))  |>                 # Only consider rows with actual data B/c long format rows is appropriate
+  group_by(FAMID, prefix, postfix) |>
+  summarize(baseline_wave = min(wave), .groups = "drop")
+baseline_info 
+```
+```{r}
+baseline <- Results_long |>
+  filter(wave == 1) |> #change from above. It's 1 for everyone here.
+  group_by(prefix, postfix) |>
+  summarize(baseline_mean = mean(value, na.rm = TRUE),
+            baseline_sd = sd(value, na.rm = TRUE),
+            .groups = "drop")
+ 
+baseline
+```
+
+```{r}
+# Step 4: Join baseline stats back onto the full long dataset
+Results_long_z <- Results_long |>
+  left_join(baseline, by = c("prefix", "postfix"))
+```
+
+```{r}
+# Step 5: Compute Z-scores using the baseline mean/sd
+Results_long_z <- Results_long_z |>
+  mutate(z_value = ifelse(baseline_sd != 0, (value - baseline_mean) / baseline_sd, NA))
+Results_long_z
+```
+
+```{r}
+# Step 6 (optional): Pivot back to wide format if desired
+Results_wide_z <- Results_long_z |>
+  mutate(new_name = paste0(prefix, "_W", wave, "_", postfix)) |>
+  select(FAMID, new_name, z_value) |>
+  pivot_wider(names_from = new_name, values_from = z_value)
+Results_wide_z 
+```
+
+
+```{r}
+FinalZscoredDataFrame = df|> select(1:11) |>left_join(Results_wide_z, by = "FAMID")
+write.csv(FinalZscoredDataFrame,
+          "ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
+getwd()
 ```
