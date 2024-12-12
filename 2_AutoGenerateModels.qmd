@@ -17,6 +17,7 @@ format:
     toc-float: true
     self-contained: true
 ---
+#To Do!
 
 #Housekeeping
 
@@ -45,7 +46,7 @@ nbrOfWorkers()
 getwd()
 setwd("/Users/evan/Dropbox/Academia/Projects/ParentChildCoDevelopment/CoDevOfTemperament/Analyses_CodeAndData")
 ```
-
+### Getting the Data
 ```{r}
 Temperament = read.csv("./ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
 Personality = read.csv("../../MainAnalyses/FinalAnalysisPipeline/Data/ParceledData_ZScoredToBaselineWave_6_26_2024.csv")
@@ -64,23 +65,9 @@ colnames(Personality)[0:100]
 Temperament = Temperament |>  select(-X)
 ```
 
+# Auto-generating Measurement Models
 
-```{r}
-expand.grid(c("W01","W03","W04"),"EffortfulControl","parentchild",
-            stringsAsFactors = FALSE)
-
-```
-
-### To Do:
-
--   Refactor this into sub functions.
--   Propogate the TypeOfMeasurementModel Flag
-
-This should be able to generate a configural model with no constraints, then a weak, then a strong, then a strict version.
-
-ONCE THAT's DONE:: - FitConfigural: Autogens Configural and Weak models, fits both, and systematically frees the constraints in the Weak until there is a delta CFI of \<.01
-
-
+### Helper Functions
 ```{r}
 
 # Helper function to generate shortname from ExtraText
@@ -127,6 +114,8 @@ GenerateParcelNames <- function(ExtraText, Wave, ConstructReferent, ParcelCount)
 
 ```
 
+## Block Generation
+#### Latent Variable Definitions
 ```{r}
 # Generate measurement block (latent variable definitions)
 GenerateMeasurementBlock <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
@@ -158,6 +147,7 @@ GenerateMeasurementBlock <- function(BaseGrid, TypeOfMeasurementModel, FocalPers
 
 ```
 
+#### Latent Means
 ```{r}
 # Generate latent means block
 GenerateMeansBlock <- function(BaseGrid) {
@@ -169,7 +159,7 @@ GenerateMeansBlock <- function(BaseGrid) {
 }
 
 ```
-
+#### Latent Variances
 ```{r}
 # Generate latent variances block
 GenerateVariancesBlock <- function(BaseGrid) {
@@ -181,7 +171,7 @@ GenerateVariancesBlock <- function(BaseGrid) {
 }
 
 ```
-
+#### Parcel intercepts
 ```{r}
 # Generate parcel intercepts block
 GenerateParcelIntercepts <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
@@ -205,7 +195,7 @@ GenerateParcelIntercepts <- function(BaseGrid, TypeOfMeasurementModel, FocalPers
 }
 
 ```
-
+#### Parcel Variances
 ```{r}
 # Generate parcel variances block
 GenerateParcelVariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
@@ -229,7 +219,7 @@ GenerateParcelVariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPerso
 }
 
 ```
-
+#### Parcel Covariances
 ```{r}
 # Generate parcel covariances block
 GenerateParcelCovariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
@@ -244,11 +234,13 @@ GenerateParcelCovariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPer
                 for(p1 in 1:(ParcelCount-1)) {
                     # Get all covariances for this first parcel
                     p1_covs <- sapply((p1+1):ParcelCount, function(p2) {
-                        CovConstraint <- if(TypeOfMeasurementModel %in% c('Configural', 'Weak', 'Strong')) {
-                            ""
-                        } else {
-                            paste0(FocalPersonPrefix, 'cov', p1, p2, '*')
-                        }
+                       # not needed unless you have a "super strict" concept you are working with
+                       # CovConstraint <- if(TypeOfMeasurementModel %in% c('Configural', 'Weak', 'Strong')) {
+                       #     ""
+                       # } else {
+                       #     paste0(FocalPersonPrefix, 'cov', p1, p2, '*')
+                       # }
+                        CovConstraint= ''
                         paste0(ParcelNames[p1], " ~~ ", CovConstraint, ParcelNames[p2])
                     }) |> paste(collapse = "\n")
                     
@@ -274,7 +266,7 @@ GenerateParcelCovariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPer
 }
 
 ```
-
+## Main Model Generation Function
 ```{r}
 
 # Main function that uses all the components
@@ -283,10 +275,12 @@ GenerateBasicMeasurementModel <- function(TypeOfMeasurementModel,
                                          WaveList,
                                          ConstructNameInData,
                                          ExtraText = "",
-                                         FocalPersonPrefix = "c_",
+                                         FocalPerson, #can be 'child', 'mom', or 'dad'
                                          ParcelCount = 4) {
-    
+  
+    FocalPersonPrexfix = substr(FocalPerson, 1, 1)
     # Create base grid
+  
     BaseGrid <- CreateBaseGrid(WaveList, LatentVariableName, ExtraText, ConstructNameInData)
     
     # Generate all components
@@ -312,7 +306,7 @@ GenerateBasicMeasurementModel("Configural",
                               "c",
                               4)
 ```
-
+#### String Formatting
 ```{r}
 
 FormatLavaanString <- function(model_blocks) {
@@ -335,13 +329,15 @@ FormatLavaanString <- function(model_blocks) {
 ```
 
 ```{r}
-Blocks = GenerateBasicMeasurementModel("Strong",
+Blocks = GenerateBasicMeasurementModel("Strict",
                               "EffortfulControl",
                               c("W01", "W03", "W04"),
                               "EC",
-                              "parentchild",
+                              "mom_dad",
                               "c",
                               4)
   
 cat(FormatLavaanString(Blocks))
 ```
+
+# Automated Measurment Invariance Tuning 
