@@ -48,7 +48,7 @@ setwd("/Users/evan/Dropbox/Academia/Projects/ParentChildCoDevelopment/CoDevOfTem
 ```
 ### Getting the Data
 ```{r}
-Temperament = read.csv("./ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
+Temperament = read.csv("./Data/ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
 Personality = read.csv("../../MainAnalyses/FinalAnalysisPipeline/Data/ParceledData_ZScoredToBaselineWave_6_26_2024.csv")
 ```
 
@@ -108,10 +108,9 @@ CreateBaseGrid <- function(WaveList, LatentVariableName, ExtraText, ConstructNam
 
 ```{r}
 # Generate parcel names for a given wave
-GenerateParcelNames <- function(ExtraText, Wave, ConstructReferent, ParcelCount) {
-    str_c(ExtraText, "_", Wave, "_", ConstructReferent, "_p", 1:ParcelCount)
+GenerateParcelNames <- function(ExtraText, Waves, ConstructReferent, ParcelCount) {
+    str_c(ExtraText, "_", Waves, "_", ConstructReferent, "_p", 1:ParcelCount)
 }
-
 ```
 
 ## Block Generation
@@ -123,7 +122,8 @@ GenerateMeasurementBlock <- function(BaseGrid, TypeOfMeasurementModel, FocalPers
         rowwise() |>
         mutate(
             ParcelBlock = {
-                ParcelNames <- GenerateParcelNames(ExtraText, Waves, ConstructReferent, ParcelCount)
+                WaveNum <- sub("W0", "W", Waves)
+                ParcelNames <- GenerateParcelNames(ExtraText, WaveNum, ConstructReferent, ParcelCount)
                 FirstParcelNA <- paste0("NA*", ParcelNames[1])
                 
                 if (TypeOfMeasurementModel == 'Configural') {
@@ -179,7 +179,8 @@ GenerateParcelIntercepts <- function(BaseGrid, TypeOfMeasurementModel, FocalPers
         rowwise() |>
         mutate(
             InterceptBlock = {
-                ParcelNames <- GenerateParcelNames(ExtraText, Waves, ConstructReferent, ParcelCount)
+                WaveNum <- sub("W0", "W", Waves)
+                ParcelNames <- GenerateParcelNames(ExtraText, WaveNum, ConstructReferent, ParcelCount)
                 sapply(1:ParcelCount, function(i) {
                     InterceptConstraint <- if(TypeOfMeasurementModel %in% c('Configural', 'Weak')) {
                         ""
@@ -203,7 +204,8 @@ GenerateParcelVariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPerso
         rowwise() |>
         mutate(
             VarianceBlock = {
-                ParcelNames <- GenerateParcelNames(ExtraText, Waves, ConstructReferent, ParcelCount)
+               WaveNum <- sub("W0", "W", Waves)
+                ParcelNames <- GenerateParcelNames(ExtraText, WaveNum, ConstructReferent, ParcelCount)
                 sapply(1:ParcelCount, function(i) {
                     VarianceConstraint <- if(TypeOfMeasurementModel %in% c('Configural', 'Weak', 'Strong')) {
                         ""
@@ -227,7 +229,8 @@ GenerateParcelCovariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPer
         rowwise() |>
         mutate(
             CovarianceBlock = {
-                ParcelNames <- GenerateParcelNames(ExtraText, Waves, ConstructReferent, ParcelCount)
+                WaveNum <- sub("W0", "W", Waves)
+                ParcelNames <- GenerateParcelNames(ExtraText, WaveNum, ConstructReferent, ParcelCount)
                 
                 # Generate covariances for this wave, organized by first parcel
                 wave_covs <- character(0)
@@ -278,7 +281,7 @@ GenerateBasicMeasurementModel <- function(TypeOfMeasurementModel,
                                          FocalPerson, #can be 'child', 'mom', or 'dad'
                                          ParcelCount = 4) {
   
-    FocalPersonPrexfix = substr(FocalPerson, 1, 1)
+    FocalPersonPrefix = substr(FocalPerson, 1, 1)
     # Create base grid
   
     BaseGrid <- CreateBaseGrid(WaveList, LatentVariableName, ExtraText, ConstructNameInData)
@@ -298,13 +301,15 @@ GenerateBasicMeasurementModel <- function(TypeOfMeasurementModel,
 ```
 
 ```{r}
-GenerateBasicMeasurementModel("Configural",
+GenerateBasicMeasurementModel("Strict",
                               "EffortfulControl",
                               c("W01", "W03", "W04"),
                               "EC",
                               "parentchild",
-                              "c",
+                              "child",
                               4)
+
+
 ```
 #### String Formatting
 ```{r}
@@ -329,15 +334,361 @@ FormatLavaanString <- function(model_blocks) {
 ```
 
 ```{r}
-Blocks = GenerateBasicMeasurementModel("Strict",
+head(Temperament)
+Blocks = GenerateBasicMeasurementModel("Configural",
                               "EffortfulControl",
-                              c("W01", "W03", "W04"),
+                              c("W01", "W03", "W05","W07"),
                               "EC",
-                              "mom_dad",
-                              "c",
+                              "parent_child_mean",
+                              "child",
                               4)
-  
+
+
+test = FormatLavaanString(Blocks)
+?fitMeasures
 cat(FormatLavaanString(Blocks))
 ```
 
 # Automated Measurment Invariance Tuning 
+```{r}
+testfitobj = lavaan(test,
+                    Temperament,
+                    missing = "fiml",
+                    estimator = "MLR")
+qqq  = fitmeasures(testfitobj,'cfi')
+qqq
+```
+```{r}
+FitAndExtractIndices <- function(model_syntax, data_) {
+    require(lavaan)
+    
+    # Fit the model
+    fit <- lavaan(
+            model = model_syntax, # Note: changed 'test' to 'model_syntax' to match parameter name
+            data = data_,
+            missing = "fiml",
+            parallel = "multicore",
+            estimator = "MLR",
+            control = list(
+              iter.max = 300,
+              em.h1.iter.max = 500))
+    
+    # Extract relevant fit indices
+    # Create named vector without the double naming
+    indices <- setNames(
+        c(
+            fitMeasures(fit, "cfi"),
+            fitMeasures(fit, "rmsea"),
+            fitMeasures(fit, "srmr"),
+            fitMeasures(fit, "chisq"),
+            fitMeasures(fit, "df")
+        ),
+        c("cfi", "rmsea", "srmr", "chisq", "df")
+    )
+    
+    return(list(
+        fit = fit,
+        indices = indices
+    ))
+}
+
+fitMeasures(test,"cfi")
+FitAndExtractIndices(test,Temperament)
+```
+##Compare Two Models
+```{r}
+#TBD: Rename
+CompareModels <- function(configural_fit, weak_fit, cfi_threshold = 0.01) {
+    delta_cfi <-  weak_fit$indices["cfi"] - configural_fit$indices["cfi"]
+    
+    comparison <- list(
+        delta_cfi = delta_cfi,
+        exceeds_threshold = delta_cfi > cfi_threshold,
+        configural_cfi = configural_fit$indices["cfi"],
+        weak_cfi = weak_fit$indices["cfi"],
+        comparison_summary = data.frame(
+            model = c("Configural", "Weak"),
+            cfi = c(configural_fit$indices["cfi"], weak_fit$indices["cfi"]),
+            rmsea = c(configural_fit$indices["rmsea"], weak_fit$indices["rmsea"]),
+            srmr = c(configural_fit$indices["srmr"], weak_fit$indices["srmr"]),
+            chisq = c(configural_fit$indices["chisq"], weak_fit$indices["chisq"]),
+            df = c(configural_fit$indices["df"], weak_fit$indices["df"])
+        )
+    )
+    
+    return(comparison)
+}
+
+CBlocks = GenerateBasicMeasurementModel("Configural",
+                              "EffortfulControl",
+                              c("W01", "W03", "W05","W07"),
+                              "EC",
+                              "parent_child_mean",
+                              "child",
+                              4)
+Configtest = FormatLavaanString(CBlocks)
+
+WBlocks = GenerateBasicMeasurementModel("Weak",
+                              "EffortfulControl",
+                              c("W01", "W03", "W05","W07"),
+                              "EC",
+                              "parent_child_mean",
+                              "child",
+                              4)
+Weaktest = FormatLavaanString(WBlocks)
+
+CCC = FitAndExtractIndices(Configtest,Temperament)
+WWW = FitAndExtractIndices(Weaktest,Temperament)
+ddd = CompareModels(CCC,WWW)
+CCC
+ddd
+standardizedsolution(WWW$fit) |> filter(op == '=~') |> arrange(-est.std)
+```
+```{r}
+
+FindHighestLoading = function(fit_obj, freed_constraints = NULL) {
+    std_solution = standardizedSolution(fit_obj$fit) |> 
+                   filter(op == '=~')
+    
+    # If we have freed constraints, exclude them from consideration
+    if (!is.null(freed_constraints)) {
+        for (constraint in freed_constraints) {
+            # Exclude combinations of wave and parcel that we've already freed
+            std_solution <- std_solution |>
+                filter(!(grepl(constraint$wave, lhs) & 
+                        grepl(paste0("p_", constraint$parcel, "$"), rhs)))
+        }
+    }
+    
+    # Get highest from remaining options
+    std_solution <- std_solution |> arrange(-est.std)
+    highest <- head(std_solution, 1)
+    
+    wave <- sub("(W\\d+).*", "\\1", highest$lhs)
+    parcel_num <- as.numeric(sub(".*p_(\\d+)$", "\\1", highest$rhs))
+    
+    return(list(
+        loading = highest,
+        wave = wave,
+        parcel_num = parcel_num,
+        full_lhs = highest$lhs,
+        full_rhs = highest$rhs
+    ))
+}
+
+FindHighestLoading(WWW)
+
+```
+```{r}
+
+strsplit(WBlocks$MeasurementBlock, "\n")
+WBlocks$MeasurementBlock
+typeof(WBlocks$MeasurementBlock)
+print(WBlocks$MeasurementBlock)  # Should show multiple lines with [1], [2], etc.
+print(typeof(WBlocks$MeasurementBlock))  # Shows "character"
+print(length(WBlocks$MeasurementBlock)) 
+
+```
+
+```{r}
+
+ModifyWeakModel <- function(model_blocks, loading_info, person_prefix) {
+    # Get the measurement lines
+    measurement_lines = model_blocks$MeasurementBlock #<- strsplit(model_blocks$MeasurementBlock, "\n")
+    
+    print(paste("Freeing lambda", loading_info$parcel_num, 
+                "for Wave", loading_info$wave,
+                "Latent Variable:", loading_info$full_lhs,
+                "Indicator:", loading_info$full_rhs,
+                "Standardized Loading:", round(loading_info$loading$est.std, 3)))
+
+    print(loading_info)
+    # Find and modify only the line corresponding to the specific wave
+    for(i in seq_along(measurement_lines)) {
+        if(grepl(loading_info$wave, measurement_lines[i])) { 
+            # Only modify the correct wave
+            # Replace the specific lambda constraint with empty string
+            measurement_lines[i] = gsub(
+                    paste0(person_prefix,"lambda", loading_info$parcel_num, "\\*"),
+                    "",
+                    measurement_lines[i]
+                      )
+         
+            } else {
+              measurement_lines[i] = measurement_lines[i]
+                    }
+             }
+    
+    modified_blocks <- model_blocks
+    modified_blocks$MeasurementBlock <- paste(measurement_lines, collapse = "\n")
+    return(modified_blocks)
+}
+
+FindHighestLoading(WWW)
+wwwww = ModifyWeakModel(WBlocks,FindHighestLoading(WWW),'c')
+cat(wwwww$MeasurementBlock)
+cat(FormatLavaanString(WBlocks))
+cat(FormatLavaanString(wwwww))
+```
+
+```{r}
+TuneConfiguralToWeak = function(Configural, Weak, data, delta_cfi_threshold = 0.01, max_iterations = 20) {
+    modifications_history = list()
+    current_weak = Weak
+    iteration = 1
+    
+    while(iteration <= max_iterations) {
+        print(paste("\nIteration", iteration))
+        conf_obj <- FitAndExtractIndices(Configural, data)
+        weak_obj <- FitAndExtractIndices(current_weak, data)
+        
+        comparison <- CompareModels(conf_obj, weak_obj)
+        delta_cfi <- abs(comparison$delta_cfi)
+        print(paste("Current delta CFI:", round(delta_cfi, 4)))
+        
+        if(delta_cfi < delta_cfi_threshold) {
+            print("Achieved acceptable fit!")
+            print(paste("this only took: ",iteration, " number of iterations"))
+            return(list(
+                status = "success",
+                final_model = current_weak,
+                iterations = iteration,
+                modifications = modifications_history,
+                final_comparison = comparison
+            ))
+        }
+        
+        # Pass the history of modifications to FindHighestLoading
+        highest_loading_info <- FindHighestLoading(conf_obj, modifications_history)
+        current_weak <- ModifyWeakModel(current_weak, highest_loading_info)
+        
+        modifications_history[[iteration]] <- list(
+            wave = highest_loading_info$wave,
+            parcel = highest_loading_info$parcel_num,
+            loading = highest_loading_info$loading$est.std,
+            delta_cfi = delta_cfi
+        )
+        
+        iteration <- iteration + 1
+    }
+    
+    print("Reached maximum iterations without achieving threshold")
+    return(list(
+        status = "max_iterations_reached",
+        final_model = current_weak,
+        iterations = iteration - 1,
+        modifications = modifications_history,
+        final_comparison = comparison
+    ))
+}
+mmm = TuneConfiguralToWeak(TestConfigural, TestWeak,Temperament)
+cat(mmm$final_model)
+mmm$final_model
+```
+
+```{r}
+FindMeasurmentInvariance = function(Configural,Weak,Strong,Strict) { 
+  print("Step 1: Comparing Configural and Weak")
+  print("Fitting Configural")
+  Conf_obj = FitAndExtractIndices(Configural,Temperament)
+  print("Fitting Weak")
+  Weak_obj  = FitAndExtractIndices(Weak,Temperament)
+  ConfigWeakComparison = CompareModels(Conf_obj,Weak_obj)
+  
+  #print(ConfigWeakComparison)
+  print("Delta CFI: Config vs. Weak")
+  delta_cfi_cw = abs(ConfigWeakComparison$delta_cfi) #to do get the order right so it's not abs()
+  print(delta_cfi_cw )
+  
+  if (delta_cfi_cw <.01) {
+    print("Delta CFI threshold achieved, now testing Weak vs. Strong")
+    Strong_obj = FitAndExtractIndices(Strong,Temperament)
+    WeakStrongComparison = CompareModels(Weak_obj,Strong_obj)
+    
+   # print(WeakStrongComparison)
+    print("Delta CFI: Weak vs. Strong")
+    delta_cfi_ws = abs(WeakStrongComparison$delta_cfi) #to do get the order right so it's not abs()
+    print(delta_cfi_ws)
+    
+    if (delta_cfi_ws <.01) {
+      print("Delta CFI achieved! Now testing Strong vs. Strict")
+      
+      Strict_obj = FitAndExtractIndices(Strict,Temperament)
+      StrongStrictComparison = ComaprModels(Strong_obj,Strict_obj)
+      
+      #print(StrongStrictComparison)
+      print("Delta CFI: Strong vs. Strict")
+      delta_cfi_ss = abs(StrongStrictComparison$delta_cfi) #to do get the order right so it's not abs()
+      print(delta_cfi_ss)
+      
+      if (delta_cfi_ss<.01){
+        print('Strict Achieved, no notes')
+      }
+      else{
+        print("Strong to Strict tuning not yet implimented")
+        }
+      
+    } else {
+        print("Weak to Strong tuning not yet implimeneted")
+      }
+    } else {
+      
+      #now we look for the highest unconstrained factor loading, free that, rinse, and repeat
+      #MAYHBE THIS SHOULD BE BROKEN OUT INTO A SEPERATE FUNCTION?
+      standardizedSolution(Conf_obj$fit) |> filter(op == '=~') |> arrange(-est.std)
+       
+}
+MeasurmentInvariance(TestConfigural,
+                     TestWeak,
+                     TestStrong,
+                     TestStrict)
+```
+
+
+```{r}
+testConf_obj = FitAndExtractIndices(TestConfigural,Temperament)
+standardizedSolution(testConf_obj$fit) |> filter(op == '=~') |> arrange(-est.std)
+```
+
+```{r}
+head(Temperament)
+
+```
+
+```{r}
+TestConfigural = FormatLavaanString(GenerateBasicMeasurementModel("Configural",
+                              "Activation",
+                              c("W01", "W03", "W05","W07"),
+                              "Activation",
+                              "parent_child_mean",
+                              "child",
+                              3))
+TestWeak = FormatLavaanString(GenerateBasicMeasurementModel("Weak",
+                              "Activation",
+                              c("W01", "W03", "W05","W07"),
+                              "Activation",
+                              "parent_child_mean",
+                              "child",
+                              3))
+
+TestStrong = FormatLavaanString(GenerateBasicMeasurementModel("Strong",
+                              "EffortfulControl",
+                              c("W01", "W03", "W05","W07"),
+                              "EC",
+                              "parent_child_mean",
+                              "child",
+                              4))
+
+TestStrict = FormatLavaanString(GenerateBasicMeasurementModel("Strong",
+                              "EffortfulControl",
+                              c("W01", "W03", "W05","W07"),
+                              "EC",
+                              "parent_child_mean",
+                              "child",
+                              4))
+
+
+TestConfigural
+```
+
+
