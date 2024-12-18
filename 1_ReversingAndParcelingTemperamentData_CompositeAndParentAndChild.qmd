@@ -517,6 +517,7 @@ baseline_info <- Results_long  |>
   summarize(baseline_wave = min(wave), .groups = "drop")
 baseline_info 
 ```
+
 ```{r}
 baseline <- Results_long |>
   filter(wave == 1) |> #change from above. It's 1 for everyone here.
@@ -549,7 +550,6 @@ Results_wide_z <- Results_long_z |>
   pivot_wider(names_from = new_name, values_from = z_value)
 Results_wide_z 
 ```
-
 
 ```{r}
 FinalZscoredDataFrame = df|> select(1:11) |>left_join(Results_wide_z, by = "FAMID")
