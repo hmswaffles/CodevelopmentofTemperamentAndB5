@@ -244,49 +244,33 @@ GenerateParcelVariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPerso
 ```{r}
 # Generate parcel covariances block
 GenerateParcelCovariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
-    BaseGrid |>
-        rowwise() |>
-        mutate(
-            CovarianceBlock = {
-                WaveNum <- sub("W0", "W", Waves)
-                ParcelNames <- GenerateParcelNames(ExtraText, WaveNum, ConstructReferent, ParcelCount)
-                
-                # Generate covariances for this wave, organized by first parcel
-                wave_covs <- character(0)
-                for(p1 in 1:(ParcelCount-1)) {
-                    # Get all covariances for this first parcel
-                    p1_covs <- sapply((p1+1):ParcelCount, function(p2) {
-                       # not needed unless you have a "super strict" concept you are working with
-                       # CovConstraint <- if(TypeOfMeasurementModel %in% c('Configural', 'Weak', 'Strong')) {
-                       #     ""
-                       # } else {
-                       #     paste0(FocalPersonPrefix, 'cov', p1, p2, '*')
-                       # }
-                        CovConstraint= ''
-                        paste0(ParcelNames[p1], " ~~ ", CovConstraint, ParcelNames[p2])
-                    }) |> paste(collapse = "\n")
-                    
-                    # Add an extra newline after each p1 group (except the last)
-                    if(p1 < (ParcelCount-1)) {
-                        p1_covs <- paste0(p1_covs, "\n")
-                    }
-                    wave_covs <- c(wave_covs, p1_covs)
-                }
-                
-                # Combine all covariances for this wave
-                wave_covs <- paste(wave_covs, collapse = "\n")
-                
-                # Add an extra newline after each wave's block (except the last wave)
-                if(Waves != last(BaseGrid$Waves)) {
-                    wave_covs <- paste0(wave_covs, "\n\n")
-                }
-                wave_covs
-            }
-        ) |>
-        pull(CovarianceBlock) |>
-        paste(collapse = "\n")
+    all_covs <- character(0)
+    waves <- BaseGrid$Waves
+    
+    # Generate between-wave covariances for matching parcels
+    for(i in 1:(length(waves)-1)) {
+        for(j in (i+1):length(waves)) {
+            wave1 <- sub("W0", "W", waves[i])
+            wave2 <- sub("W0", "W", waves[j])
+            
+            # Generate names for all parcels in both waves
+            parcels1 <- GenerateParcelNames(BaseGrid$ExtraText[1], wave1, 
+                                          BaseGrid$ConstructReferent[1], ParcelCount)
+            parcels2 <- GenerateParcelNames(BaseGrid$ExtraText[1], wave2, 
+                                          BaseGrid$ConstructReferent[1], ParcelCount)
+            
+            # Create covariances between matching parcels
+            wave_covs <- mapply(function(p1, p2) paste0(p1, " ~~ ", p2),
+                              parcels1, parcels2)
+            
+            # Add this wave pair's covariances
+            all_covs <- c(all_covs, wave_covs, "")  # Empty string adds spacing between wave pairs
+        }
+    }
+    
+    # Remove any trailing newlines and return
+    trimws(paste(all_covs, collapse = "\n"))
 }
-
 ```
 
 ## Main Model Generation Function
@@ -322,13 +306,13 @@ GenerateBasicMeasurementModel <- function(TypeOfMeasurementModel,
 ```
 
 ```{r}
-GenerateBasicMeasurementModel("Strict",
+cat(FormatLavaanString(GenerateBasicMeasurementModel("Strict",
                               "EffortfulControl",
-                              c("W01", "W03", "W04"),
+                              c("W01", "W03", "W05","W07"),
                               "EC",
                               "parentchild",
                               "child",
-                              4)
+                              4)))
 
 
 ```
@@ -375,40 +359,35 @@ cat(FormatLavaanString(Blocks))
 #Generating the four Measurement models
 
 ```{r}
-
 TestConfigural = GenerateBasicMeasurementModel("Configural",
-                              "Activation",
+                              "EffortfulControl",
                               c("W01", "W03", "W05","W07"),
-                              "Activation",
+                              "EC",
                               "parent_child_mean",
                               "child",
-                              3)
+                              4)
 TestWeak = GenerateBasicMeasurementModel("Weak",
-                              "Activation",
+                              "EffortfulControl",
                               c("W01", "W03", "W05","W07"),
-                              "Activation",
+                              "EC",
                               "parent_child_mean",
                               "child",
-                              3)
-
+                              4)
 TestStrong = GenerateBasicMeasurementModel("Strong",
-                              "Activation",
+                              "EffortfulControl",
                               c("W01", "W03", "W05","W07"),
-                              "Activation",
+                              "EC",
                               "parent_child_mean",
                               "child",
-                              3)
-
-
+                              4)
 TestStrict = GenerateBasicMeasurementModel("Strict",
-                              "Activation",
+                              "EffortfulControl",
                               c("W01", "W03", "W05","W07"),
-                              "Activation",
+                              "EC",
                               "parent_child_mean",
                               "child",
-                              3)
-
-
+                              4)
+cat(FormatLavaanString(TestStrong))
 ```
 
 # Automated Measurment Invariance Tuning
@@ -420,14 +399,18 @@ testfitobj = lavaan(test,
                     estimator = "MLR")
 qqq  = fitmeasures(testfitobj,'cfi') 
 qqq
+
 ```
+
+
 
 ### Fit Model, get fit stats
 
 ```{r}
 FitAndExtractIndices <- function(model,
                                  data_,
-                                 ModelFormatIsString=FALSE) { #sometimest the model object is passed in via a series of blocks...
+                                 ModelFormatIsString=FALSE) { 
+                                 #sometimest the model object is passed in via a series of blocks...
     require(lavaan)
     
     if (ModelFormatIsString) {
@@ -470,6 +453,7 @@ FitAndExtractIndices <- function(model,
 FitAndExtractIndices(test,Temperament,T)
 ```
 
+
 ##Compare Two Fit Ojects
 
 ```{r}
@@ -511,10 +495,11 @@ WBlocks = GenerateBasicMeasurementModel("Weak",
                               "parent_child_mean",
                               "child",
                               4)
+
 Weaktest = FormatLavaanString(WBlocks)
 
-CCC = FitAndExtractIndices(Configtest,Temperament)
-WWW = FitAndExtractIndices(Weaktest,Temperament)
+CCC = FitAndExtractIndices(Configtest,Temperament,T)
+WWW = FitAndExtractIndices(Weaktest,Temperament,T)
 ddd = CompareModels(CCC,WWW)
 CCC
 ddd
@@ -617,7 +602,8 @@ cat(FormatLavaanString(wwwww))
 ### Partial Weak
 
 ```{r}
-TuneConfiguralToWeak = function(Configural, Weak, data, delta_cfi_threshold = 0.01, max_iterations = 20) {
+TuneConfiguralToWeak = function(Configural, Weak, data, delta_cfi_threshold = 0.01, max_iterations = 20,
+                                person_prefix ='c') {
     modifications_history = list()
     current_weak_blocks = Weak  # Make sure Weak is passed in as blocks
     iteration = 1
@@ -648,7 +634,8 @@ TuneConfiguralToWeak = function(Configural, Weak, data, delta_cfi_threshold = 0.
         }
         
         highest_loading_info <- FindHighestLoading(conf_obj, modifications_history)
-        current_weak_blocks <- ModifyWeakModel(current_weak_blocks, highest_loading_info)
+        current_weak_blocks <- ModifyWeakModel(current_weak_blocks, highest_loading_info,
+                                               person_prefix)
         
         modifications_history[[iteration]] <- list(
             wave = highest_loading_info$wave,
@@ -693,15 +680,15 @@ cat(FormatLavaanString(updatedstrong))
 
 ```{r}
 www_ = FitAndExtractIndices(FormatLavaanString(mmm$final_blocks),
-                                               Temperament)
+                                               Temperament,T)
 
 mmm_ = FitAndExtractIndices(FormatLavaanString(updatedstrong),
-                                               Temperament)
-ttt = MapParameterNames(mmm_)
-ttt$param_map
-ttt$score_tests
-parTable(mmm_$fit) |> select(id,lhs,op,rhs,label)
-?parTable
+                                               Temperament,T)
+#ttt = MapParameterNames(mmm_)
+#ttt$param_map
+#ttt$score_tests
+#parTable(mmm_$fit) |> select(id,lhs,op,rhs,label)
+#?parTable
 standardizedsolution(www_$fit) |> filter(op=='~1') |> arrange(-abs(est.std))
 ```
 
@@ -908,7 +895,8 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
             Weak = Weak,
             data = data_,
             delta_cfi_threshold = delta_cfi_threshold,
-            max_iterations = max_iterations
+            max_iterations = max_iterations,
+            person_prefix
         )
         
         if (weak_tuning$status != "success") {
@@ -1005,7 +993,7 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
 }
 
 
-iii = MeasurementInvariance(
+ii = MeasurementInvariance(
      Configural = TestConfigural,
      Weak = TestWeak,
      Strong = TestStrong,
@@ -1013,41 +1001,196 @@ iii = MeasurementInvariance(
      data_ = Temperament
  )
 
-iii$delta_cfis
 ```
-# ...
-# Applying Functions To the Data
+```{r}
+cat(FormatLavaanString(ii$final_models$strong))
+```
+
+## Table of Measurement Models
+```{r}
+GetFinalFitMeasures <- function(model_string,data_) {
+    fit <- lavaan(
+        model = model_string,
+        data = data_,
+        missing = "fiml",
+        parallel = "multicore",
+        estimator = "MLR",
+        control = list(
+            iter.max = 300,
+            em.h1.iter.max = 500
+        )
+    )
+    
+    # Extract measures without renaming
+    measures <- fitMeasures(fit, c("chisq", "df", "cfi", "rmsea", 
+                                  "rmsea.ci.lower", "rmsea.ci.upper"))
+    
+    return(measures)
+}
+   
+CreateFinalComparisonTable <- function(final_models, data_) {
+ # Create empty matrix for results
+    models <- c("Configural", "Weak", "Strong", "Strict")
+    measures <- c("Chi-Square", "df", "CFI", "RMSEA [90% CI]")
+    results_matrix <- matrix(NA, nrow = length(models), ncol = length(measures),
+                           dimnames = list(models, measures))
+    
+    # Fill matrix with results
+    for(model_name in models) {
+        model_blocks <- final_models[[tolower(model_name)]]
+        if(!is.null(model_blocks)) {
+            model_string <- FormatLavaanString(model_blocks)
+            fit_measures <- GetFinalFitMeasures(model_string,data_)
+            
+            print(fit_measures)
+            # Format RMSEA with CI
+            rmsea_ci <- sprintf("%.3f [%.3f, %.3f]",
+                              fit_measures["rmsea"],
+                              fit_measures["rmsea.ci.lower"],
+                              fit_measures["rmsea.ci.upper"])
+            
+            results_matrix[model_name, ] <- c(
+                sprintf("%.2f", fit_measures["chisq"]),
+                sprintf("%d", fit_measures["df"]),
+                sprintf("%.3f", fit_measures["cfi"]),
+                rmsea_ci
+            )
+        }
+    }
+    
+    # Convert to data frame for easier viewing
+    results_df <- as.data.frame(results_matrix, stringsAsFactors = FALSE)
+    
+    return(results_df)
+}
+
+
+#iii$final_models[['configural']]
+CreateFinalComparisonTable(ii$final_models,Temperament)
+```
+```{r}
+cat(FormatLavaanString(ii$final_models$strong))
+```
 
 ```{r}
-TestConfigural = GenerateBasicMeasurementModel("Configural",
-                              "Activation",
-                              c("W01", "W03", "W05","W07"),
-                              "Activation",
-                              "parent_child_mean",
-                              "child",
-                              3)
-TestWeak = GenerateBasicMeasurementModel("Weak",
-                              "Activation",
-                              c("W01", "W03", "W05","W07"),
-                              "Activation",
-                              "parent_child_mean",
-                              "child",
-                              3)
+GC = "# Measurement Model
+W01EffortfulControl =~ NA*parent_child_mean_W1_EC_p1 + clambda1*parent_child_mean_W1_EC_p1 + clambda2*parent_child_mean_W1_EC_p2 + clambda3*parent_child_mean_W1_EC_p3 + clambda4*parent_child_mean_W1_EC_p4
+W03EffortfulControl =~ NA*parent_child_mean_W3_EC_p1 + clambda1*parent_child_mean_W3_EC_p1 + clambda2*parent_child_mean_W3_EC_p2 + clambda3*parent_child_mean_W3_EC_p3 + clambda4*parent_child_mean_W3_EC_p4
+W05EffortfulControl =~ NA*parent_child_mean_W5_EC_p1 + clambda1*parent_child_mean_W5_EC_p1 + clambda2*parent_child_mean_W5_EC_p2 + clambda3*parent_child_mean_W5_EC_p3 + clambda4*parent_child_mean_W5_EC_p4
+W07EffortfulControl =~ NA*parent_child_mean_W7_EC_p1 + clambda1*parent_child_mean_W7_EC_p1 + clambda2*parent_child_mean_W7_EC_p2 + clambda3*parent_child_mean_W7_EC_p3 + clambda4*parent_child_mean_W7_EC_p4
 
-TestStrong = GenerateBasicMeasurementModel("Strong",
-                              "Activation",
-                              c("W01", "W03", "W05","W07"),
-                              "Activation",
-                              "parent_child_mean",
-                              "child",
-                              3)
+# Latent Variable Means
+W01EffortfulControl ~ 0
+W03EffortfulControl ~ 0
+W05EffortfulControl ~ 0
+W07EffortfulControl ~ 0
+
+# Latent Variable Variances
+W01EffortfulControl ~~ 1*W01EffortfulControl
+W03EffortfulControl ~~ 1*W03EffortfulControl
+W05EffortfulControl ~~ 1*W05EffortfulControl
+W07EffortfulControl ~~ 1*W07EffortfulControl
+
+# Parcel Intercepts
+parent_child_mean_W1_EC_p1 ~ cintercept1*1
+parent_child_mean_W1_EC_p2 ~ cintercept2*1
+parent_child_mean_W1_EC_p3 ~ cintercept3*1
+parent_child_mean_W1_EC_p4 ~ cintercept4*1
+parent_child_mean_W3_EC_p1 ~ cintercept1*1
+parent_child_mean_W3_EC_p2 ~ cintercept2*1
+parent_child_mean_W3_EC_p3 ~ cintercept3*1
+parent_child_mean_W3_EC_p4 ~ cintercept4*1
+parent_child_mean_W5_EC_p1 ~ 1
+parent_child_mean_W5_EC_p2 ~ cintercept2*1
+parent_child_mean_W5_EC_p3 ~ 1
+parent_child_mean_W5_EC_p4 ~ cintercept4*1
+parent_child_mean_W7_EC_p1 ~ 1
+parent_child_mean_W7_EC_p2 ~ cintercept2*1
+parent_child_mean_W7_EC_p3 ~ 1
+parent_child_mean_W7_EC_p4 ~ 1
+
+# Parcel Variances
+parent_child_mean_W1_EC_p1 ~~ parent_child_mean_W1_EC_p1
+parent_child_mean_W1_EC_p2 ~~ parent_child_mean_W1_EC_p2
+parent_child_mean_W1_EC_p3 ~~ parent_child_mean_W1_EC_p3
+parent_child_mean_W1_EC_p4 ~~ parent_child_mean_W1_EC_p4
+parent_child_mean_W3_EC_p1 ~~ parent_child_mean_W3_EC_p1
+parent_child_mean_W3_EC_p2 ~~ parent_child_mean_W3_EC_p2
+parent_child_mean_W3_EC_p3 ~~ parent_child_mean_W3_EC_p3
+parent_child_mean_W3_EC_p4 ~~ parent_child_mean_W3_EC_p4
+parent_child_mean_W5_EC_p1 ~~ parent_child_mean_W5_EC_p1
+parent_child_mean_W5_EC_p2 ~~ parent_child_mean_W5_EC_p2
+parent_child_mean_W5_EC_p3 ~~ parent_child_mean_W5_EC_p3
+parent_child_mean_W5_EC_p4 ~~ parent_child_mean_W5_EC_p4
+parent_child_mean_W7_EC_p1 ~~ parent_child_mean_W7_EC_p1
+parent_child_mean_W7_EC_p2 ~~ parent_child_mean_W7_EC_p2
+parent_child_mean_W7_EC_p3 ~~ parent_child_mean_W7_EC_p3
+parent_child_mean_W7_EC_p4 ~~ parent_child_mean_W7_EC_p4
+
+# Parcel Covariances
+parent_child_mean_W1_EC_p1 ~~ parent_child_mean_W3_EC_p1
+parent_child_mean_W1_EC_p2 ~~ parent_child_mean_W3_EC_p2
+parent_child_mean_W1_EC_p3 ~~ parent_child_mean_W3_EC_p3
+parent_child_mean_W1_EC_p4 ~~ parent_child_mean_W3_EC_p4
+
+parent_child_mean_W1_EC_p1 ~~ parent_child_mean_W5_EC_p1
+parent_child_mean_W1_EC_p2 ~~ parent_child_mean_W5_EC_p2
+parent_child_mean_W1_EC_p3 ~~ parent_child_mean_W5_EC_p3
+parent_child_mean_W1_EC_p4 ~~ parent_child_mean_W5_EC_p4
+
+parent_child_mean_W1_EC_p1 ~~ parent_child_mean_W7_EC_p1
+parent_child_mean_W1_EC_p2 ~~ parent_child_mean_W7_EC_p2
+parent_child_mean_W1_EC_p3 ~~ parent_child_mean_W7_EC_p3
+parent_child_mean_W1_EC_p4 ~~ parent_child_mean_W7_EC_p4
+
+parent_child_mean_W3_EC_p1 ~~ parent_child_mean_W5_EC_p1
+parent_child_mean_W3_EC_p2 ~~ parent_child_mean_W5_EC_p2
+parent_child_mean_W3_EC_p3 ~~ parent_child_mean_W5_EC_p3
+parent_child_mean_W3_EC_p4 ~~ parent_child_mean_W5_EC_p4
+
+parent_child_mean_W3_EC_p1 ~~ parent_child_mean_W7_EC_p1
+parent_child_mean_W3_EC_p2 ~~ parent_child_mean_W7_EC_p2
+parent_child_mean_W3_EC_p3 ~~ parent_child_mean_W7_EC_p3
+parent_child_mean_W3_EC_p4 ~~ parent_child_mean_W7_EC_p4
+
+parent_child_mean_W5_EC_p1 ~~ parent_child_mean_W7_EC_p1
+parent_child_mean_W5_EC_p2 ~~ parent_child_mean_W7_EC_p2
+parent_child_mean_W5_EC_p3 ~~ parent_child_mean_W7_EC_p3
+parent_child_mean_W5_EC_p4 ~~ parent_child_mean_W7_EC_p4
 
 
-TestStrict = GenerateBasicMeasurementModel("Strict",
-                              "Activation",
-                              c("W01", "W03", "W05","W07"),
-                              "Activation",
-                              "parent_child_mean",
-                              "child",
-                              3)
+#univariat3 bits
+ # Level factor loadings
+ ec_level =~ 1*W01EffortfulControl  + 1*W03EffortfulControl + 1*W05EffortfulControl  + 1*W07EffortfulControl 
+ 
+ # Slope factor loadings
+ ec_slope =~ 0*W01EffortfulControl  + 2*W03EffortfulControl + 4*W05EffortfulControl  + 6*W07EffortfulControl 
+ 
+ # Means
+ ec_level ~ 1
+ ec_slope ~ 1
+ 
+ # Variances
+ ec_level ~~ ec_level
+ ec_level ~~ ec_slope
+ ec_slope ~~ ec_slope"
+
 ```
+
+```{r}
+
+obj_ = lavaan(
+        model = GC,
+        data = Temperament,
+        missing = "fiml",#M/FIMLL:  1071.746
+        parallel = "multicore",
+        estimator = "MLR", #1071.746
+        control = list(
+            iter.max = 300,
+            em.h1.iter.max = 500
+        ))
+summary(obj_,standardized=T,fit=T)
+standardizedsolution(obj_)
+modificationindices(obj_) |> arrange(-mi)
+```
+# ...
