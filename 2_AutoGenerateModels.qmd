@@ -305,17 +305,7 @@ GenerateBasicMeasurementModel <- function(TypeOfMeasurementModel,
 
 ```
 
-```{r}
-cat(FormatLavaanString(GenerateBasicMeasurementModel("Strict",
-                              "EffortfulControl",
-                              c("W01", "W03", "W05","W07"),
-                              "EC",
-                              "parentchild",
-                              "child",
-                              4)))
 
-
-```
 
 #### String Formatting
 
@@ -339,6 +329,18 @@ FormatLavaanString <- function(model_blocks) {
     )
 }
 ```
+
+```{r}
+cat(FormatLavaanString(GenerateBasicMeasurementModel("Strong",
+                              "EffortfulControl",
+                              c("W01", "W03", "W05","W07"),
+                              "EC",
+                              "momdad",
+                              "child",
+                             4)))
+
+```
+
 
 ```{r}
 head(Temperament)
@@ -509,7 +511,75 @@ standardizedsolution(WWW$fit) |> filter(op == '=~') |> arrange(-est.std)
 ### Get Highest Loading
 
 ```{r}
-FindHighestLoading = function(fit_obj, freed_constraints = NULL) {
+
+FindHighestConstraintDeviation = function(fit_obj, constrained_fit, freed_constraints = NULL) {
+    # Get loadings from both models
+    current_solution = standardizedSolution(fit_obj$fit) |> 
+                      filter(op == '=~')
+    constrained_solution = standardizedSolution(constrained_fit$fit) |>
+                          filter(op == '=~')
+    
+    # If we have freed constraints, exclude them from consideration
+    if (!is.null(freed_constraints)) {
+        for (constraint in freed_constraints) {
+            current_solution <- current_solution |>
+                filter(!(grepl(constraint$wave, lhs) & 
+                        grepl(paste0("p_", constraint$parcel, "$"), rhs)))
+        }
+    }
+    
+    # Join the solutions to compare loadings and handle potential NA values
+    comparison <- current_solution |>
+        left_join(
+            constrained_solution |> 
+                select(lhs, rhs, constrained_loading = est.std),
+            by = c("lhs", "rhs")
+        ) |>
+        mutate(
+            deviation = abs(est.std - constrained_loading)
+        ) |>
+        filter(!is.na(deviation)) |>  # Add this to handle NAs
+        arrange(-deviation)
+    
+    if(nrow(comparison) == 0) {
+        stop("No valid comparisons found after filtering")
+    }
+    
+    # Get highest deviation
+    highest <- head(comparison, 1)
+    
+    wave <- sub("(W\\d+).*", "\\1", highest$lhs)
+    parcel_num <- as.numeric(sub(".*p_(\\d+)$", "\\1", highest$rhs))
+    
+    return(list(
+        loading = highest,
+        wave = wave,
+        parcel_num = parcel_num,
+        full_lhs = highest$lhs,
+        full_rhs = highest$rhs,
+        current_loading = highest$est.std,
+        constrained_loading = highest$constrained_loading,
+        deviation = highest$deviation
+    ))
+}
+
+#TestConfigural, TestWeak
+#TestWeak
+Tcc = FitAndExtractIndices(TestConfigural,Temperament)
+Tww = FitAndExtractIndices(TestWeak,Temperament)
+FindHighestConstraintDeviation(Tcc,Tww)
+standardizedsolution(Tcc$fit) |> 
+             filter(op=="=~") |> 
+             mutate(MeanEst = mean(est.std)) |>
+             mutate(MeanDev = abs(MeanEst-est.std)) |>
+            arrange(-MeanDev)
+  
+```
+
+```{r}
+##Initial Approach to identifying which loading constraint to free is Below:
+
+FindHighestLoadingOLD = function(fit_obj, freed_constraints = NULL) {
     std_solution = standardizedSolution(fit_obj$fit) |> 
                    filter(op == '=~')
     
@@ -539,7 +609,7 @@ FindHighestLoading = function(fit_obj, freed_constraints = NULL) {
     ))
 }
 
-FindHighestLoading(WWW)
+FindHighestLoadingOLD(WWW)
 
 ```
 
@@ -559,8 +629,11 @@ print(length(WBlocks$MeasurementBlock))
 ```{r}
 
 ModifyWeakModel <- function(model_blocks, loading_info, person_prefix) {
-    # Get the measurement lines
-    measurement_lines = model_blocks$MeasurementBlock #<- strsplit(model_blocks$MeasurementBlock, "\n")
+    if(is.null(model_blocks$MeasurementBlock)) {
+        stop("Invalid model_blocks: MeasurementBlock is missing")
+    }
+    
+    measurement_lines = model_blocks$MeasurementBlock
     
     print(paste("Freeing lambda", loading_info$parcel_num, 
                 "for Wave", loading_info$wave,
@@ -568,89 +641,103 @@ ModifyWeakModel <- function(model_blocks, loading_info, person_prefix) {
                 "Indicator:", loading_info$full_rhs,
                 "Standardized Loading:", round(loading_info$loading$est.std, 3)))
 
-    print(loading_info)
-    # Find and modify only the line corresponding to the specific wave
+    # Track if modification was made
+    modification_made <- FALSE
+    
     for(i in seq_along(measurement_lines)) {
         if(grepl(loading_info$wave, measurement_lines[i])) {
-          #Wave is like "07" and the 0 doesn't occur in the indicators. Thus this works.
-            
-          # Only modify the correct wave
-            # Replace the specific lambda constraint with empty string
+            old_line <- measurement_lines[i]
             measurement_lines[i] = gsub(
-                    paste0(person_prefix,"lambda", loading_info$parcel_num, "\\*"), #the last bit is an escaped astrisk
-                    "",
-                    measurement_lines[i]
-                      )
-         
-            } else {
-              measurement_lines[i] = measurement_lines[i]
-                    }
-             }
+                paste0(person_prefix,"lambda", loading_info$parcel_num, "\\*"),
+                "",
+                measurement_lines[i]
+            )
+            if(old_line != measurement_lines[i]) {
+                modification_made <- TRUE
+            }
+        }
+    }
+    
+    if(!modification_made) {
+        warning("No modifications were made to the model")
+    }
     
     modified_blocks <- model_blocks
     modified_blocks$MeasurementBlock <- paste(measurement_lines, collapse = "\n")
     return(modified_blocks)
 }
 
-FindHighestLoading(WWW)
-wwwww = ModifyWeakModel(WBlocks,FindHighestLoading(WWW),'c')
-cat(wwwww$MeasurementBlock)
-cat(FormatLavaanString(WBlocks))
-cat(FormatLavaanString(wwwww))
+#FindHighestLoading(WWW)
+#wwwww = ModifyWeakModel(WBlocks,FindHighestLoading(WWW),'c')
+#cat(wwwww$MeasurementBlock)
+#cat(FormatLavaanString(WBlocks))
+#cat(FormatLavaanString(wwwww))
 ```
 
 ### Partial Weak
 
 ```{r}
-TuneConfiguralToWeak = function(Configural, Weak, data, delta_cfi_threshold = 0.01, max_iterations = 20,
-                                person_prefix ='c') {
-    modifications_history = list()
-    current_weak_blocks = Weak  # Make sure Weak is passed in as blocks
-    iteration = 1
+TuneConfiguralToWeak <- function(Configural, Weak, data, 
+                                delta_cfi_threshold = 0.01, 
+                                max_iterations = 20,
+                                person_prefix = "c") {
+    # Initialize tracking
+    modifications_history <- list()
+    current_weak_blocks <- Weak
+    iteration <- 1
     
-    while(iteration <= max_iterations) {
-        print(paste("\nIteration", iteration))
-        # Format blocks into strings for lavaan
-        conf_string <- FormatLavaanString(Configural)
-        weak_string <- FormatLavaanString(current_weak_blocks)
+    while (iteration <= max_iterations) {
+        message(sprintf("\nIteration %d", iteration))
         
-        conf_obj <- FitAndExtractIndices(conf_string, data, T)
-        weak_obj <- FitAndExtractIndices(weak_string, data, T)
+        # Fit models
+        conf_obj <- tryCatch({
+            FitAndExtractIndices(FormatLavaanString(Configural), data, TRUE)
+        }, error = function(e) {
+            stop(paste("Error fitting configural model:", e$message))
+        })
         
+        weak_obj <- tryCatch({
+            FitAndExtractIndices(FormatLavaanString(current_weak_blocks), data, TRUE)
+        }, error = function(e) {
+            stop(paste("Error fitting weak model:", e$message))
+        })
+        
+        # Compare fits
         comparison <- CompareModels(conf_obj, weak_obj)
         delta_cfi <- abs(comparison$delta_cfi)
-        print(paste("Current delta CFI:", round(delta_cfi, 4)))
+        message(sprintf("Current delta CFI: %.4f", delta_cfi))
         
-        if(delta_cfi < delta_cfi_threshold) {
-            print("Achieved acceptable fit!")
-            print(paste("this only took: ",iteration, " number of iterations"))
+        # Check if acceptable fit achieved
+        if (delta_cfi < delta_cfi_threshold) {
+            message(sprintf("Acceptable fit achieved after %d iterations!", iteration))
             return(list(
                 status = "success",
-                final_blocks = current_weak_blocks,  # Return blocks, not string
+                final_blocks = current_weak_blocks,
                 iterations = iteration,
                 modifications = modifications_history,
                 final_comparison = comparison
             ))
         }
         
-        highest_loading_info <- FindHighestLoading(conf_obj, modifications_history)
-        current_weak_blocks <- ModifyWeakModel(current_weak_blocks, highest_loading_info,
-                                               person_prefix)
+        # Find and implement modification
+        highest_loading_info <- FindHighestConstraintDeviation(conf_obj, weak_obj, modifications_history)
+        current_weak_blocks <- ModifyWeakModel(current_weak_blocks, highest_loading_info, person_prefix)
         
+        # Update history
         modifications_history[[iteration]] <- list(
             wave = highest_loading_info$wave,
             parcel = highest_loading_info$parcel_num,
-            loading = highest_loading_info$loading$est.std,
+            loading = highest_loading_info$current_loading,
             delta_cfi = delta_cfi
         )
         
         iteration <- iteration + 1
     }
     
-    print("Reached maximum iterations without achieving threshold")
+    message("Maximum iterations reached without achieving threshold")
     return(list(
         status = "max_iterations_reached",
-        final_blocks = current_weak_blocks,  # Return blocks, not string
+        final_blocks = current_weak_blocks,
         iterations = iteration - 1,
         modifications = modifications_history,
         final_comparison = comparison
@@ -658,7 +745,7 @@ TuneConfiguralToWeak = function(Configural, Weak, data, delta_cfi_threshold = 0.
 }
 
 mmm = TuneConfiguralToWeak(TestConfigural, TestWeak,Temperament)
-mmm$final_blocks
+#mmm$final_blocks
 ```
 
 ## Partial Strong
@@ -689,7 +776,7 @@ mmm_ = FitAndExtractIndices(FormatLavaanString(updatedstrong),
 #ttt$score_tests
 #parTable(mmm_$fit) |> select(id,lhs,op,rhs,label)
 #?parTable
-standardizedsolution(www_$fit) |> filter(op=='~1') |> arrange(-abs(est.std))
+#standardizedsolution(www_$fit) |> filter(op=='~1') |> arrange(-abs(est.std))
 ```
 
 ```{r}
@@ -698,34 +785,40 @@ grepl("^W0[1-9]_.*$", "W01jrftlvkn")
 
 #### Identifying Which Intercept To Free
 ```{r}
-FindHighestIntercept <- function(fit_obj, freed_intercepts = NULL) {
-    # Get standardized solution and filter for intercepts
-    std_solution <- standardizedSolution(fit_obj$fit) |> 
-                   filter(op == "~1") |>
-                   # Filter out latent variable intercepts (they're fixed to 0)
-                   filter(!grepl("^W0[1-9].*$", lhs)) #using the distirnction that only the latent variables hvae
-                            # W01, W03 => i.e. zero padded substrings
+FindHighestInterceptDeviation <- function(fit_obj, constrained_fit, freed_intercepts = NULL) {
+    # Get standardized solutions from both models and filter for intercepts
+    current_solution <- standardizedSolution(fit_obj$fit) |> 
+                       filter(op == "~1") |>
+                       filter(!grepl("^W0[1-9].*$", lhs))
+    
+    constrained_solution <- standardizedSolution(constrained_fit$fit) |>
+                           filter(op == "~1") |>
+                           filter(!grepl("^W0[1-9].*$", lhs))
     
     # If we have previously freed intercepts, exclude them
     if (!is.null(freed_intercepts)) {
         for (intercept in freed_intercepts) {
-            std_solution <- std_solution |>
+            current_solution <- current_solution |>
                 filter(lhs != intercept$parcel_name)
         }
     }
     
-    # Get highest absolute standardized estimate
-    highest_intercept <- std_solution |> 
-        mutate(abs_est = abs(est.std)) |>
-        arrange(-abs_est) |>
-        head(1)
+    # Join solutions to compare intercepts
+    comparison <- current_solution |>
+        left_join(
+            constrained_solution |> 
+                select(lhs, constrained_intercept = est.std),
+            by = "lhs"
+        ) |>
+        mutate(
+            deviation = abs(est.std - constrained_intercept)
+        ) |>
+        arrange(-deviation)
     
-    # Extract wave and parcel info
-    #wave <- sub("(W\\d+).*", "\\1", highest_intercept$lhs) #the \\1 refers to first captured group
-    #if the regex in sub has parens, the () encloses the substring to be captured
+    # Get highest deviation
+    highest_intercept <- head(comparison, 1)
     
     wave <- sub(".*_(W\\d+)_.*", "\\1", highest_intercept$lhs)
-    #parcel_num <- as.numeric(sub(".*p_(\\d+)$", "\\1", highest_intercept$lhs))
     parcel_num <- as.numeric(sub(".*_p(\\d+)$", "\\1", highest_intercept$lhs))
     
     return(list(
@@ -733,33 +826,36 @@ FindHighestIntercept <- function(fit_obj, freed_intercepts = NULL) {
         wave = wave,
         parcel_num = parcel_num,
         parcel_name = highest_intercept$lhs,
-        est.std = highest_intercept$est.std
+        current_intercept_est.std = highest_intercept$est.std,
+        constrained_intercept = highest_intercept$constrained_intercept,
+        deviation = highest_intercept$deviation
     ))
 }
 
-                   
-vvvv = FindHighestIntercept(www_)
-std_solution  = standardizedSolution(www_$fit) |> filter(op == "~1")  |>
-                   filter(!grepl("^W0[1-9].*$", lhs))
+FindHighestInterceptDeviation(FitAndExtractIndices(TestWeak,Temperament),FitAndExtractIndices(TestStrong,Temperament))
+standardizedSolution(FitAndExtractIndices(TestWeak,Temperament)$fit)
 
+FindHighestInterceptDeviation(FitAndExtractIndices(TestWeak,Temperament),FitAndExtractIndices(TestStrong,Temperament))
 
-std_solution|> 
-        mutate(abs_est = abs(est.std)) |>
-        arrange(-abs_est) |>
-        head(1)
+AAA = standardizedSolution(FitAndExtractIndices(TestStrong,Temperament)$fit) 
 
-vvvv
+AAA$op
+AAA |>  filter(op == "~1") |>
+                       filter(!grepl("^W0[1-9].*$", lhs))
 ```
+
+
 #### Strong Model Modification
 ```{r}
 ModifyStrongModel <- function(model_blocks, intercept_info, person_prefix) {
     # Get the intercept lines
     intercept_lines <- unlist(strsplit(model_blocks$ParcelInterceptsBlock, "\n"))
-    
+    print("INTERCEPT INFO")
+    print(intercept_info)
     print(paste("Freeing intercept for", intercept_info$parcel_name,
                 "\nWave:", intercept_info$wave,
-                "\nParcel:", intercept_info$parcel_num,
-                "\nStandardized Estimate:", round(intercept_info$est.std, 3)))
+                "\nParcel:", intercept_info$parcel_num))
+                #"\nStandardized Estimate:", round(intercept_info$est.std, 3)))
     
     # Find and modify the specific intercept line
     for(i in seq_along(intercept_lines)) {
@@ -778,17 +874,16 @@ ModifyStrongModel <- function(model_blocks, intercept_info, person_prefix) {
     modified_blocks$ParcelInterceptsBlock <- paste(intercept_lines, collapse = "\n")
     return(modified_blocks)
 }
-vvvv = FindHighestIntercept(www_) #using the adjusted weak model, get the thing to be freed
-vvvv
+#vvvv = FindHighestIntercept(www_) #using the adjusted weak model, get the thing to be freed
+#vvvv
 #then free it from the adjusted strong model. 
-cat(FormatLavaanString(updatedstrong))
-cat(FormatLavaanString(ModifyStrongModel(updatedstrong,
-                  vvvv,'c')))
+#cat(FormatLavaanString(updatedstrong))
+#cat(FormatLavaanString(ModifyStrongModel(updatedstrong,
+#                  vvvv,'c')))
 ```
 #### Creating Partial Strong Model
 
 ```{r}
-
 TuneWeakToStrong <- function(AdjustedWeakBlocks, StrongBlocks, data, 
                             delta_cfi_threshold = 0.01, 
                             max_iterations = 20, 
@@ -827,7 +922,8 @@ TuneWeakToStrong <- function(AdjustedWeakBlocks, StrongBlocks, data,
         }
         
         # Find highest intercept and modify model
-        highest_intercept_info <- FindHighestIntercept(strong_obj, modifications_history)
+        #highest_intercept_info <- FindHighestIntercept(strong_obj, modifications_history)
+        highest_intercept_info = FindHighestInterceptDeviation(weak_obj,strong_obj,modifications_history)
         current_strong_blocks <- ModifyStrongModel(current_strong_blocks, 
                                                  highest_intercept_info, 
                                                  person_prefix)
@@ -866,72 +962,82 @@ zzzz$final_comparison
 
 ```{r}
 MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_, 
-                                 delta_cfi_threshold = 0.01,
-                                 max_iterations = 20,
-                                 person_prefix = "c") {
+                                  delta_cfi_threshold = 0.01,
+                                  max_iterations = 20,
+                                  person_prefix = "c") {
     results <- list()
     
-    # Step 1: Configural vs Weak
-    print("Step 1: Comparing Configural and Weak")
-    print("Fitting Configural")
+    # Step 1: Fit all initial models
+    message("Fitting initial Configural Model")
     Conf_obj <- FitAndExtractIndices(Configural, data_)
-    print("Fitting Weak")
-    Weak_obj <- FitAndExtractIndices(Weak, data_)
-    ConfigWeakComparison <- CompareModels(Conf_obj, Weak_obj)
-    
-    print("Delta CFI: Config vs. Weak")
-    delta_cfi_cw <- abs(ConfigWeakComparison$delta_cfi)
-    print(delta_cfi_cw)
-    
     results$configural <- Conf_obj
-    results$initial_weak <- Weak_obj
-    results$config_weak_comparison <- ConfigWeakComparison
     
-    # If configural vs weak threshold not met, tune weak
+    message("Fitting initial Weak Model")
+    Weak_Obj <- FitAndExtractIndices(Weak, data_)
+    results$initial_weak <- Weak_Obj
+
+    message("Fitting initial Strong Model")
+    Strong_Obj <- FitAndExtractIndices(Strong, data_)
+    results$initial_strong <- Strong_Obj
+
+    message("Fitting initial Strict Model")
+    Strict_obj <- FitAndExtractIndices(Strict, data_)
+    results$initial_strict <- Strict_obj
+    
+    # Step 1: Compare Configural vs Weak
+    message("\nStep 1: Comparing Configural and Weak")
+    ConfigWeakComparison <- CompareModels(Conf_obj, Weak_Obj)
+    delta_cfi_cw <- abs(ConfigWeakComparison$delta_cfi)
+    message(sprintf("Delta CFI (Config vs. Weak): %.4f", delta_cfi_cw))
+    
+    # If configural vs weak threshold not met, attempt partial weak invariance
     if (delta_cfi_cw >= delta_cfi_threshold) {
-        print("Creating a Partial Weak model...")
-        weak_tuning <- TuneConfiguralToWeak(
+        message("Creating a Partial Weak model...")
+        ResultsFromTuningWeak <- TuneConfiguralToWeak(
             Configural = Configural,
             Weak = Weak,
             data = data_,
             delta_cfi_threshold = delta_cfi_threshold,
             max_iterations = max_iterations,
-            person_prefix
+            person_prefix = person_prefix
         )
         
-        if (weak_tuning$status != "success") {
-            print("Failed to achieve partial weak invariance")
+        if (ResultsFromTuningWeak$status != "success") {
+            message("Failed to achieve partial weak invariance")
             results$status <- "failed_at_weak"
-            results$weak_tuning <- weak_tuning
+            results$weak_tuning <- ResultsFromTuningWeak
+            # Return all results so far
+            results$final_models <- list(
+                configural = Configural,
+                weak = Weak, 
+                strong = Strong,
+                strict = Strict
+            )
             return(results)
         }
         
-        results$weak_tuning <- weak_tuning
-        Weak <- weak_tuning$final_blocks
+        results$weak_tuning <- ResultsFromTuningWeak
+        # Update Weak model to the tuned version
+        Weak <- ResultsFromTuningWeak$final_blocks
+        # Re-fit Weak with tuned version
+        Weak_Obj <- FitAndExtractIndices(Weak, data_)
+        # Update strong model to incorporate partial weak constraints
         Strong <- TransferWeakToStrong(Weak, Strong)
-        #latent factor / lambda constraints are updated in the strong model
     }
     
-    # Step 2: Weak vs Strong
-    print("Step 2: Comparing Weak vs Strong")
-    Strong_obj <- FitAndExtractIndices(Strong, data_)
-    
-    #if the weak model fit as well as configural without any tweaking,
-    #we'll compare it to the strong without any tweaking and modify that.
-    
-    WeakStrongComparison <- CompareModels(Weak_obj, Strong_obj)
-    
-    print("Delta CFI: Weak vs. Strong")
+    # Step 2: Compare Weak vs Strong
+    message("\nStep 2: Comparing Weak vs Strong")
+    # Re-fit strong in case it was not already re-fit, or if changed above
+    Strong_Obj <- FitAndExtractIndices(Strong, data_)
+    WeakStrongComparison <- CompareModels(Weak_Obj, Strong_Obj)
     delta_cfi_ws <- abs(WeakStrongComparison$delta_cfi)
-    print(delta_cfi_ws)
-    
-    results$initial_strong <- Strong_obj
+    message(sprintf("Delta CFI (Weak vs. Strong): %.4f", delta_cfi_ws))
     results$weak_strong_comparison <- WeakStrongComparison
     
-    # If weak vs strong threshold not met, tune strong
+    # If weak vs strong threshold not met, attempt partial strong invariance
     if (delta_cfi_ws >= delta_cfi_threshold) {
-        print("Tuning Strong model...")
-        strong_tuning <- TuneWeakToStrong(
+        message("Tuning Strong model...")
+        ResultsFromTuningStrong <- TuneWeakToStrong(
             AdjustedWeak = Weak,
             Strong = Strong,
             data = data_,
@@ -940,46 +1046,47 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
             person_prefix = person_prefix
         )
         
-        if (strong_tuning$status != "success") {
-            print("Failed to achieve partial strong invariance")
+        if (ResultsFromTuningStrong$status != "success") {
+            message("Failed to achieve partial strong invariance")
             results$status <- "failed_at_strong"
-            results$strong_tuning <- strong_tuning
+            results$strong_tuning <- ResultsFromTuningStrong
+            results$final_models <- list(
+                configural = Configural,
+                weak = Weak,
+                strong = Strong,
+                strict = Strict
+            )
             return(results)
         }
         
-        results$strong_tuning <- strong_tuning
-        Modified_Strong <- strong_tuning$final_blocks
+        results$strong_tuning <- ResultsFromTuningStrong
+        Strong <- ResultsFromTuningStrong$final_blocks
+        Strong_Obj <- FitAndExtractIndices(Strong, data_)
     }
     
-    # Step 3: Strong vs Strict
-  
-    print("\nStep 3: Comparing Strong vs Strict")
+    # Step 3: Compare Strong vs Strict
+    message("\nStep 3: Comparing Strong vs Strict")
+    # Re-fit strict if needed
     Strict_obj <- FitAndExtractIndices(Strict, data_)
-    StrongStrictComparison <- CompareModels(
-        FitAndExtractIndices(Modified_Strong, data_),
-        Strict_obj
-    )
-    
-    print("Delta CFI: Strong vs. Strict")
+    StrongStrictComparison <- CompareModels(Strong_Obj, Strict_obj)
     delta_cfi_ss <- abs(StrongStrictComparison$delta_cfi)
-    print(delta_cfi_ss)
-    
-    results$initial_strict <- Strict_obj
+    message(sprintf("Delta CFI (Strong vs. Strict): %.4f", delta_cfi_ss))
     results$strong_strict_comparison <- StrongStrictComparison
     
+    # Check strict invariance
     if (delta_cfi_ss < delta_cfi_threshold) {
-        print("Strict invariance achieved!")
+        message("Strict invariance achieved!")
         results$status <- "strict_achieved"
     } else {
-        print("Strong to Strict tuning not yet implemented")
+        message("Strong to Strict tuning not implemented. Stopped at Strong invariance.")
         results$status <- "stopped_at_strong"
     }
     
-    # Compile final results
+    # Final models after adjustments
     results$final_models <- list(
         configural = Configural,
         weak = Weak,
-        strong = Modified_Strong,
+        strong = Strong,
         strict = Strict
     )
     
@@ -989,25 +1096,20 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
         strong_strict = delta_cfi_ss
     )
     
+   
+    
+     results$ModelAchieved = if (delta_cfi_cw >= delta_cfi_threshold) "weak" else 
+                      if (delta_cfi_ws >= delta_cfi_threshold) "strong" else 
+                      if (delta_cfi_ss >= delta_cfi_threshold) "strict" else "configural"
+    # Create final comparison table if desired
+    # Note: This assumes CreateFinalComparisonTable uses the stored fits correctly.
+    # Make sure that CreateFinalComparisonTable references results$initial_weak, etc.
+    results$fit_table <- CreateFinalComparisonTable(results, data_)
+    
     return(results)
 }
 
 
-ii = MeasurementInvariance(
-     Configural = TestConfigural,
-     Weak = TestWeak,
-     Strong = TestStrong,
-     Strict = TestStrict,
-     data_ = Temperament
- )
-
-```
-```{r}
-cat(FormatLavaanString(ii$final_models$strong))
-```
-
-## Table of Measurement Models
-```{r}
 GetFinalFitMeasures <- function(model_string,data_) {
     fit <- lavaan(
         model = model_string,
@@ -1028,169 +1130,291 @@ GetFinalFitMeasures <- function(model_string,data_) {
     return(measures)
 }
    
-CreateFinalComparisonTable <- function(final_models, data_) {
- # Create empty matrix for results
-    models <- c("Configural", "Weak", "Strong", "Strict")
-    measures <- c("Chi-Square", "df", "CFI", "RMSEA [90% CI]")
-    results_matrix <- matrix(NA, nrow = length(models), ncol = length(measures),
-                           dimnames = list(models, measures))
+CreateFinalComparisonTable <- function(mi_results, data_) {
+    # Extract final models from the results object
+    final_models <- mi_results$final_models
     
-    # Fill matrix with results
-    for(model_name in models) {
-        model_blocks <- final_models[[tolower(model_name)]]
-        if(!is.null(model_blocks)) {
-            model_string <- FormatLavaanString(model_blocks)
-            fit_measures <- GetFinalFitMeasures(model_string,data_)
-            
-            print(fit_measures)
-            # Format RMSEA with CI
-            rmsea_ci <- sprintf("%.3f [%.3f, %.3f]",
-                              fit_measures["rmsea"],
-                              fit_measures["rmsea.ci.lower"],
-                              fit_measures["rmsea.ci.upper"])
-            
-            results_matrix[model_name, ] <- c(
-                sprintf("%.2f", fit_measures["chisq"]),
-                sprintf("%d", fit_measures["df"]),
-                sprintf("%.3f", fit_measures["cfi"]),
-                rmsea_ci
-            )
-        }
-    }
-    
-    # Convert to data frame for easier viewing
-    results_df <- as.data.frame(results_matrix, stringsAsFactors = FALSE)
-    
-    return(results_df)
+    # Fit each final model and extract indices
+    config_fit <- FitAndExtractIndices(final_models$configural, data_)$indices
+    weak_fit   <- FitAndExtractIndices(final_models$weak, data_)$indices
+    strong_fit <- FitAndExtractIndices(final_models$strong, data_)$indices
+    strict_fit <- FitAndExtractIndices(final_models$strict, data_)$indices
+
+    # Construct a data frame with the relevant fit measures
+    df <- data.frame(
+        Model = c("Configural", "Weak", "Strong", "Strict"),
+        `Chi-Square` = as.numeric(c(config_fit["chisq"], weak_fit["chisq"], strong_fit["chisq"], strict_fit["chisq"])),
+        df = as.numeric(c(config_fit["df"], weak_fit["df"], strong_fit["df"], strict_fit["df"])),
+        CFI = as.numeric(c(config_fit["cfi"], weak_fit["cfi"], strong_fit["cfi"], strict_fit["cfi"])),
+        RMSEA = as.numeric(c(config_fit["rmsea"], weak_fit["rmsea"], strong_fit["rmsea"], strict_fit["rmsea"]))
+    )
+
+    return(df)
 }
 
 
-#iii$final_models[['configural']]
-CreateFinalComparisonTable(ii$final_models,Temperament)
+
+ii = MeasurementInvariance(
+     Configural = TestConfigural,
+     Weak = TestWeak,
+     Strong = TestStrong,
+     Strict = TestStrict,
+     data_ = Temperament
+ )
+ii$fit_table 
+#CreateFinalComparisonTable(ii$final_models,Temperament)
+
+```
+```{r}
+cat(FormatLavaanString(ii$final_models$strong)) 
+```
+
+## Table of Measurement Models
+```{r}
+ii$fit_table
 ```
 ```{r}
 cat(FormatLavaanString(ii$final_models$strong))
 ```
 
-```{r}
-GC = "# Measurement Model
-W01EffortfulControl =~ NA*parent_child_mean_W1_EC_p1 + clambda1*parent_child_mean_W1_EC_p1 + clambda2*parent_child_mean_W1_EC_p2 + clambda3*parent_child_mean_W1_EC_p3 + clambda4*parent_child_mean_W1_EC_p4
-W03EffortfulControl =~ NA*parent_child_mean_W3_EC_p1 + clambda1*parent_child_mean_W3_EC_p1 + clambda2*parent_child_mean_W3_EC_p2 + clambda3*parent_child_mean_W3_EC_p3 + clambda4*parent_child_mean_W3_EC_p4
-W05EffortfulControl =~ NA*parent_child_mean_W5_EC_p1 + clambda1*parent_child_mean_W5_EC_p1 + clambda2*parent_child_mean_W5_EC_p2 + clambda3*parent_child_mean_W5_EC_p3 + clambda4*parent_child_mean_W5_EC_p4
-W07EffortfulControl =~ NA*parent_child_mean_W7_EC_p1 + clambda1*parent_child_mean_W7_EC_p1 + clambda2*parent_child_mean_W7_EC_p2 + clambda3*parent_child_mean_W7_EC_p3 + clambda4*parent_child_mean_W7_EC_p4
-
-# Latent Variable Means
-W01EffortfulControl ~ 0
-W03EffortfulControl ~ 0
-W05EffortfulControl ~ 0
-W07EffortfulControl ~ 0
-
-# Latent Variable Variances
-W01EffortfulControl ~~ 1*W01EffortfulControl
-W03EffortfulControl ~~ 1*W03EffortfulControl
-W05EffortfulControl ~~ 1*W05EffortfulControl
-W07EffortfulControl ~~ 1*W07EffortfulControl
-
-# Parcel Intercepts
-parent_child_mean_W1_EC_p1 ~ cintercept1*1
-parent_child_mean_W1_EC_p2 ~ cintercept2*1
-parent_child_mean_W1_EC_p3 ~ cintercept3*1
-parent_child_mean_W1_EC_p4 ~ cintercept4*1
-parent_child_mean_W3_EC_p1 ~ cintercept1*1
-parent_child_mean_W3_EC_p2 ~ cintercept2*1
-parent_child_mean_W3_EC_p3 ~ cintercept3*1
-parent_child_mean_W3_EC_p4 ~ cintercept4*1
-parent_child_mean_W5_EC_p1 ~ 1
-parent_child_mean_W5_EC_p2 ~ cintercept2*1
-parent_child_mean_W5_EC_p3 ~ 1
-parent_child_mean_W5_EC_p4 ~ cintercept4*1
-parent_child_mean_W7_EC_p1 ~ 1
-parent_child_mean_W7_EC_p2 ~ cintercept2*1
-parent_child_mean_W7_EC_p3 ~ 1
-parent_child_mean_W7_EC_p4 ~ 1
-
-# Parcel Variances
-parent_child_mean_W1_EC_p1 ~~ parent_child_mean_W1_EC_p1
-parent_child_mean_W1_EC_p2 ~~ parent_child_mean_W1_EC_p2
-parent_child_mean_W1_EC_p3 ~~ parent_child_mean_W1_EC_p3
-parent_child_mean_W1_EC_p4 ~~ parent_child_mean_W1_EC_p4
-parent_child_mean_W3_EC_p1 ~~ parent_child_mean_W3_EC_p1
-parent_child_mean_W3_EC_p2 ~~ parent_child_mean_W3_EC_p2
-parent_child_mean_W3_EC_p3 ~~ parent_child_mean_W3_EC_p3
-parent_child_mean_W3_EC_p4 ~~ parent_child_mean_W3_EC_p4
-parent_child_mean_W5_EC_p1 ~~ parent_child_mean_W5_EC_p1
-parent_child_mean_W5_EC_p2 ~~ parent_child_mean_W5_EC_p2
-parent_child_mean_W5_EC_p3 ~~ parent_child_mean_W5_EC_p3
-parent_child_mean_W5_EC_p4 ~~ parent_child_mean_W5_EC_p4
-parent_child_mean_W7_EC_p1 ~~ parent_child_mean_W7_EC_p1
-parent_child_mean_W7_EC_p2 ~~ parent_child_mean_W7_EC_p2
-parent_child_mean_W7_EC_p3 ~~ parent_child_mean_W7_EC_p3
-parent_child_mean_W7_EC_p4 ~~ parent_child_mean_W7_EC_p4
-
-# Parcel Covariances
-parent_child_mean_W1_EC_p1 ~~ parent_child_mean_W3_EC_p1
-parent_child_mean_W1_EC_p2 ~~ parent_child_mean_W3_EC_p2
-parent_child_mean_W1_EC_p3 ~~ parent_child_mean_W3_EC_p3
-parent_child_mean_W1_EC_p4 ~~ parent_child_mean_W3_EC_p4
-
-parent_child_mean_W1_EC_p1 ~~ parent_child_mean_W5_EC_p1
-parent_child_mean_W1_EC_p2 ~~ parent_child_mean_W5_EC_p2
-parent_child_mean_W1_EC_p3 ~~ parent_child_mean_W5_EC_p3
-parent_child_mean_W1_EC_p4 ~~ parent_child_mean_W5_EC_p4
-
-parent_child_mean_W1_EC_p1 ~~ parent_child_mean_W7_EC_p1
-parent_child_mean_W1_EC_p2 ~~ parent_child_mean_W7_EC_p2
-parent_child_mean_W1_EC_p3 ~~ parent_child_mean_W7_EC_p3
-parent_child_mean_W1_EC_p4 ~~ parent_child_mean_W7_EC_p4
-
-parent_child_mean_W3_EC_p1 ~~ parent_child_mean_W5_EC_p1
-parent_child_mean_W3_EC_p2 ~~ parent_child_mean_W5_EC_p2
-parent_child_mean_W3_EC_p3 ~~ parent_child_mean_W5_EC_p3
-parent_child_mean_W3_EC_p4 ~~ parent_child_mean_W5_EC_p4
-
-parent_child_mean_W3_EC_p1 ~~ parent_child_mean_W7_EC_p1
-parent_child_mean_W3_EC_p2 ~~ parent_child_mean_W7_EC_p2
-parent_child_mean_W3_EC_p3 ~~ parent_child_mean_W7_EC_p3
-parent_child_mean_W3_EC_p4 ~~ parent_child_mean_W7_EC_p4
-
-parent_child_mean_W5_EC_p1 ~~ parent_child_mean_W7_EC_p1
-parent_child_mean_W5_EC_p2 ~~ parent_child_mean_W7_EC_p2
-parent_child_mean_W5_EC_p3 ~~ parent_child_mean_W7_EC_p3
-parent_child_mean_W5_EC_p4 ~~ parent_child_mean_W7_EC_p4
-
-
-#univariat3 bits
- # Level factor loadings
- ec_level =~ 1*W01EffortfulControl  + 1*W03EffortfulControl + 1*W05EffortfulControl  + 1*W07EffortfulControl 
- 
- # Slope factor loadings
- ec_slope =~ 0*W01EffortfulControl  + 2*W03EffortfulControl + 4*W05EffortfulControl  + 6*W07EffortfulControl 
- 
- # Means
- ec_level ~ 1
- ec_slope ~ 1
- 
- # Variances
- ec_level ~~ ec_level
- ec_level ~~ ec_slope
- ec_slope ~~ ec_slope"
-
-```
-
-```{r}
-
-obj_ = lavaan(
-        model = GC,
-        data = Temperament,
-        missing = "fiml",#M/FIMLL:  1071.746
-        parallel = "multicore",
-        estimator = "MLR", #1071.746
-        control = list(
-            iter.max = 300,
-            em.h1.iter.max = 500
-        ))
-summary(obj_,standardized=T,fit=T)
-standardizedsolution(obj_)
-modificationindices(obj_) |> arrange(-mi)
-```
 # ...
+
+# Directory Table of Measurement Models
+
+```{r}
+TypeOfMeasurementModel = c("Configural","Weak","Strong","Strict")
+RatingType = c("parent_child_mean",
+               "child_mean",
+               "mom_dad_mean")
+
+Construct = c("EffortfulControl",
+              "Activation",
+              "Attentional",
+              "Inhibitory",
+              "NegativeEmotionality",
+              "Fear",
+              "Frustration",
+              "DepressedM",
+              "Surgency",
+              "Affiliation")
+
+GetShortName = function(ConstructName) {
+    if (ConstructName == 'EffortfulControl') {
+        return('EC')
+    } else if (ConstructName == 'NegativeEmotionality') {
+        return('NEM')
+    } else {
+        return(ConstructName)
+    }
+}
+
+GetNumberOfParcels = function(ConstructName) {
+      if (ConstructName %in% c('EffortfulControl','NegativeEmotionality')) {
+          return(4)
+      } else {
+        return(3)
+        }
+}
+
+colnames(Temperament)
+```
+## Base Grid
+```{r}
+ModelDirectory = expand_grid(RatingType,Construct,TypeOfMeasurementModel)
+
+ModelDirectory = ModelDirectory |> 
+    mutate(ShortName = sapply(Construct, GetShortName),
+           NumberOfParcels = sapply(Construct,GetNumberOfParcels))
+
+ModelDirectory
+```
+## Generating ModelStrings
+
+```{r}
+ModelDirectory = AAA = ModelDirectory |> 
+  rowwise() |> 
+    mutate(MeasurementModelBlocks = list(GenerateBasicMeasurementModel(TypeOfMeasurementModel,
+                                                                 Construct,
+                                                                 c("W01", "W03", "W05","W07"),
+                                                                 ShortName,
+                                                                 RatingType,
+                                                                 "child",
+                                                                 NumberOfParcels))) |> ungroup()
+
+
+#AAA
+#cat(FormatLavaanString(AAA$MeasurementModelBlocks[[61]]))
+head(ModelDirectory,1)$MeasurementModelBlocks[[1]]
+
+```
+```{r}
+GenerateMIResults = function(RatingType_, Construct_, ModelDirectory){
+    QuadModel = ModelDirectory |> 
+        filter(RatingType == RatingType_,
+               Construct == Construct_)
+    
+    print(QuadModel)
+    Config = QuadModel |> filter(TypeOfMeasurementModel == 'Configural')
+    Weak   = QuadModel |> filter(TypeOfMeasurementModel == 'Weak')
+    Strong = QuadModel |> filter(TypeOfMeasurementModel == 'Strong')
+    Strict = QuadModel |> filter(TypeOfMeasurementModel == 'Strict')
+    
+    Result = MeasurementInvariance(
+        Config$MeasurementModelBlocks[[1]], 
+        Weak$MeasurementModelBlocks[[1]], 
+        Strong$MeasurementModelBlocks[[1]], 
+        Strict$MeasurementModelBlocks[[1]], 
+        Temperament
+    )
+    
+    Status = Result$status
+    FinalModels = Result$final_models
+    ModelAchieved = Result$ModelAchieved 
+    FinalModelToReturn = Result$final_models[[ModelAchieved]]
+    DeltaCFIs = Result$delta_cfis
+    
+    #print("------------")
+    #print(str(FinalModels))
+    ## Now: Fit Measures for Each Model
+    #tb = CreateFinalComparisonTable(FinalModels, Temperament)
+    
+    return(list(
+        ModelAchieved = ModelAchieved,
+        FinalModel = FinalModelToReturn,
+        FitTable = Result$fit_table
+    ))
+}
+```
+
+```{r}
+# Function to run all combinations
+RunAllCombinations <- function(ModelDirectory) {
+    combinations <- ModelDirectory |> 
+        select(RatingType, Construct) |> 
+        distinct()
+    
+    results <- combinations |> 
+        rowwise() |> 
+        mutate(
+            MI_Results = list(GenerateMIResults(
+                RatingType, 
+                Construct, 
+                ModelDirectory
+            ))
+        ) |>
+        mutate(
+            ModelAchieved = MI_Results$ModelAchieved,
+            FinalModel = list(MI_Results$FinalModel),
+            FitTable = list(MI_Results$FitTable)
+        )
+    
+    return(results)
+}
+
+ee =head(ModelDirectory |> 
+        select(RatingType, Construct) |> 
+        distinct(),10)
+ee[10,]
+eee = GenerateMIResults(ee[10,]$RatingType,ee[10,]$Construct, ModelDirectory)
+eee$ModelAchieved
+qq = RunAllCombinations(head(ModelDirectory,4))
+qq[['FitTable']]
+```
+
+## Table of Measurement Models and Fits
+```{r}
+library(knitr)
+library(kableExtra)
+
+formatted_tables <- qq |>
+    rowwise() |>
+    mutate(
+        FitTable = list(MI_Results$FitTable),  # Make sure this is a data frame
+        ModelAchieved = MI_Results$ModelAchieved
+    ) 
+
+# Check the structure
+str(formatted_tables$FitTable[[1]])
+formatted_tables
+qq$FitTable[[1]]
+```
+
+```{r}
+
+combined_table <- formatted_tables |>
+    mutate(
+        FitTable = list(
+            FitTable |>
+            mutate(
+                RatingType = RatingType,
+                Construct = Construct,
+                IsAchieved = (tolower(Model) == tolower(ModelAchieved)),
+                .before = 1
+            )
+        )
+    ) |>
+    pull(FitTable) |>
+    bind_rows()
+
+#combined_table = combined_table |> mutate(RatingType = if)
+```
+
+```{r}
+# Identify which rows achieved something
+achieved_rows <- which(combined_table$IsAchieved)
+
+
+# Compute indices for pack_rows based on the order in combined_table
+indices <- combined_table %>%
+  group_by(RatingType, Construct) %>%
+  summarize(n = n(), .groups = "drop") %>%
+  mutate(group_name = paste(Construct, sep = " - ")) %>%
+  # The following `pull` creates a named vector of counts (n) with names (group_name)
+  pull(n, name = group_name)
+
+# Now create the table
+combined_table %>%
+  # Remove the IsAchieved and Construct columns (Construct not needed)
+  select(-IsAchieved, -Construct) %>%
+  kable(
+    digits = 3,
+    align = c('c', 'c', 'c', 'c', 'c', 'c', 'c'), # Adjust alignment to match the new number of columns
+    caption = "Model Fit Statistics for Measurement Invariance Testing",
+    booktabs = TRUE
+  ) %>%
+  kable_styling(
+    bootstrap_options = "none",  
+    full_width = FALSE,
+    font_size = 12
+  ) %>%
+  # Bold rows where IsAchieved was TRUE
+  row_spec(achieved_rows, bold = TRUE) %>%
+  # Use pack_rows with the newly created indices
+  pack_rows(index = indices) %>%
+  # Adjust header spans to match the new column structure.
+  # For example, if now you have 1 column of 'Group Info' (RatingType),
+  # 1 column for 'Model', and 4 columns of fit indices, sum them up accordingly.
+  #add_header_above(c("Group Info" = 1, "Model" = 1, "Fit Indices" = 4)) %>%
+  footnote(
+    general = "Note. CFI = Comparative Fit Index; RMSEA = Root Mean Square Error of Approximation; CI = Confidence Interval.",
+    threeparttable = TRUE,
+    general_title = ""
+  )
+```
+# TO DO:
+
+
+THEN:
+  FUNCTION: Convert TO Univariate Growth Curve Model
+    TABLE THOSE FIT STATS
+THEN:
+  Run same auto-MI thing over the personality variables? Or just use the ones from the last study?
+  
+THEN:
+  Use code from previous: braid into bivariate models
+  Fit
+  etc. 
+```{r}
+
+qq
+```
