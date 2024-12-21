@@ -1,9 +1,10 @@
 .Rproj.user
 *.Rproj
 .Rhistory
-.RData
+*.RData
 .Ruserdata
 .DS_Store
 *.Rproj
 Data/
 *.csv
+*.Rhistory
