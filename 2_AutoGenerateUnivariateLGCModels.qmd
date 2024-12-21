@@ -23,6 +23,7 @@ format:
 #Housekeeping
 
 ```{r}
+options(show.error.locations = TRUE)
 set.seed(42)
 options(max.print = 2000, width = 120, repr.matrix.max.rows = 600, repr.matrix.max.cols = 210)
 
@@ -51,7 +52,8 @@ setwd("/Users/evan/Dropbox/Academia/Projects/ParentChildCoDevelopment/CoDevOfTem
 ### Getting the Data
 
 ```{r}
-Temperament = read.csv("./Data/ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
+ZTemperament = read.csv("./Data/ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
+Temperament = read.csv("./Data/ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
 Personality = read.csv("../../MainAnalyses/FinalAnalysisPipeline/Data/ParceledData_ZScoredToBaselineWave_6_26_2024.csv")
 Temperament |> 
   select(FAMID) |> 
@@ -61,11 +63,7 @@ Temperament |>
 
 ```{r}
 ParentPersonality = Personality |> select(!starts_with('c'))
-head(ParentPersonality)
-
 colnames(Temperament) = str_replace_all(colnames(Temperament), "parcel", "p")
-colnames(Temperament)[0:100]
-colnames(Personality)[0:100]
 ```
 
 ```{r}
@@ -305,13 +303,23 @@ GenerateBasicMeasurementModel <- function(TypeOfMeasurementModel,
 
 ```
 
-
-
 #### String Formatting
 
 ```{r}
 
 FormatLavaanString <- function(model_blocks) {
+    # Check if GrowthCurveBlock exists and add it if present
+    growth_curve_section <- if (!is.null(model_blocks$GrowthCurveBlock)) {
+        paste(
+            "\n# Growth Curve Model",
+            paste(model_blocks$GrowthCurveBlock, collapse = "\n"),
+            sep = "\n"
+        )
+    } else {
+        ""
+    }
+    
+    # Combine all model blocks into a formatted Lavaan string
     paste(
         "# Measurement Model",
         paste(model_blocks$MeasurementBlock, collapse = "\n"),
@@ -325,37 +333,34 @@ FormatLavaanString <- function(model_blocks) {
         model_blocks$ParcelVariancesBlock,
         "\n# Parcel Covariances",
         model_blocks$ParcelCovariancesBlock,
+        growth_curve_section,
         sep = "\n"
     )
 }
 ```
 
 ```{r}
-cat(FormatLavaanString(GenerateBasicMeasurementModel("Strong",
-                              "EffortfulControl",
-                              c("W01", "W03", "W05","W07"),
-                              "EC",
-                              "momdad",
-                              "child",
-                             4)))
-
+#cat(FormatLavaanString(GenerateBasicMeasurementModel("Strong",
+#                              "EffortfulControl",
+#                              c("W01", "W03", "W05","W07"),
+#                              "EC",
+#                              "momdad",
+#                              "child",
+#                             4)))
 ```
 
-
 ```{r}
-head(Temperament)
-Blocks = GenerateBasicMeasurementModel("Configural",
-                              "EffortfulControl",
-                              c("W01", "W03", "W05","W07"),
-                              "EC",
-                              "parent_child_mean",
-                              "child",
-                              4)
-
-
-test = FormatLavaanString(Blocks)
-?fitMeasures
-cat(FormatLavaanString(Blocks))
+#head(Temperament)
+#Blocks = GenerateBasicMeasurementModel("Configural",
+#                              "EffortfulControl",
+#                              c("W01", "W03", "W05","W07"),
+#                              "EC",
+#                              "parent_child_mean",
+#                              "child",
+#                              4)
+#test = FormatLavaanString(Blocks)
+#?fitMeasures
+#cat(FormatLavaanString(Blocks))
 ```
 
 #Generating the four Measurement models
@@ -389,22 +394,20 @@ TestStrict = GenerateBasicMeasurementModel("Strict",
                               "parent_child_mean",
                               "child",
                               4)
-cat(FormatLavaanString(TestStrong))
+#cat(FormatLavaanString(TestStrong))
 ```
 
 # Automated Measurment Invariance Tuning
 
+### Getting number of latent variables
+
 ```{r}
-testfitobj = lavaan(test,
-                    Temperament,
-                    missing = "fiml",
-                    estimator = "MLR")
-qqq  = fitmeasures(testfitobj,'cfi') 
-qqq
+CountNumberOfLatentVariables= function(model_blocks) {
+  latent_vars <- gsub(" =~.*", "", model_blocks$MeasurementBlock)
+  return(length(latent_vars))
+}
 
 ```
-
-
 
 ### Fit Model, get fit stats
 
@@ -423,7 +426,7 @@ FitAndExtractIndices <- function(model,
     
     # Fit the model
     fit <- lavaan(
-            model = model_syntax, # Note: changed 'test' to 'model_syntax' to match parameter name
+            model = model_syntax,
             data = data_,
             missing = "fiml",
             parallel = "multicore",
@@ -452,16 +455,14 @@ FitAndExtractIndices <- function(model,
 }
 #test
 #fitMeasures(test,"cfi")
-FitAndExtractIndices(test,Temperament,T)
+#FitAndExtractIndices(test,Temperament,T)
 ```
-
 
 ##Compare Two Fit Ojects
 
 ```{r}
-#TBD: Rename
 CompareModels <- function(looser_fit, stricter_fit, cfi_threshold = 0.01) {
-    delta_cfi <-  stricter_fit$indices["cfi"] - looser_fit$indices["cfi"]
+    delta_cfi <-   looser_fit$indices["cfi"] - stricter_fit$indices["cfi"]
     
     comparison <- list(
         delta_cfi = delta_cfi,
@@ -481,37 +482,36 @@ CompareModels <- function(looser_fit, stricter_fit, cfi_threshold = 0.01) {
     return(comparison)
 }
 
-CBlocks = GenerateBasicMeasurementModel("Configural",
-                              "EffortfulControl",
-                              c("W01", "W03", "W05","W07"),
-                              "EC",
-                              "parent_child_mean",
-                              "child",
-                              4)
-Configtest = FormatLavaanString(CBlocks)
+#CBlocks = GenerateBasicMeasurementModel("Configural",
+#                              "EffortfulControl",
+#                              c("W01", "W03", "W05","W07"),
+#                              "EC",
+#                              "parent_child_mean",
+#                              "child",
+#                              4)
+#Configtest = FormatLavaanString(CBlocks)
+#
+#WBlocks = GenerateBasicMeasurementModel("Weak",
+#                              "EffortfulControl",
+#                              c("W01", "W03", "W05","W07"),
+#                              "EC",
+#                              "parent_child_mean",
+#                              "child",
+#                              4)
 
-WBlocks = GenerateBasicMeasurementModel("Weak",
-                              "EffortfulControl",
-                              c("W01", "W03", "W05","W07"),
-                              "EC",
-                              "parent_child_mean",
-                              "child",
-                              4)
+#Weaktest = FormatLavaanString(WBlocks)
 
-Weaktest = FormatLavaanString(WBlocks)
-
-CCC = FitAndExtractIndices(Configtest,Temperament,T)
-WWW = FitAndExtractIndices(Weaktest,Temperament,T)
-ddd = CompareModels(CCC,WWW)
-CCC
-ddd
-standardizedsolution(WWW$fit) |> filter(op == '=~') |> arrange(-est.std)
+#CCC = FitAndExtractIndices(Configtest,Temperament,T)
+#WWW = FitAndExtractIndices(Weaktest,Temperament,T)
+#ddd = CompareModels(CCC,WWW)
+#CCC
+#ddd
+#standardizedsolution(WWW$fit) |> filter(op == '=~') |> arrange(-est.std)
 ```
 
 ### Get Highest Loading
 
 ```{r}
-
 FindHighestConstraintDeviation = function(fit_obj, constrained_fit, freed_constraints = NULL) {
     # Get loadings from both models
     current_solution = standardizedSolution(fit_obj$fit) |> 
@@ -522,11 +522,17 @@ FindHighestConstraintDeviation = function(fit_obj, constrained_fit, freed_constr
     # If we have freed constraints, exclude them from consideration
     if (!is.null(freed_constraints)) {
         for (constraint in freed_constraints) {
+          #print('CONSTRAINT')
+          #print(constraint)
             current_solution <- current_solution |>
                 filter(!(grepl(constraint$wave, lhs) & 
-                        grepl(paste0("p_", constraint$parcel, "$"), rhs)))
+                        grepl(paste0("_p", constraint$parcel, "$"), rhs)))
         }
     }
+    
+    #need to ignore the NA*FirstIndicator. This is not actually a constraint
+    current_solution <- current_solution |>
+        filter(!grepl("^NA\\*", rhs))
     
     # Join the solutions to compare loadings and handle potential NA values
     comparison <- current_solution |>
@@ -549,7 +555,7 @@ FindHighestConstraintDeviation = function(fit_obj, constrained_fit, freed_constr
     highest <- head(comparison, 1)
     
     wave <- sub("(W\\d+).*", "\\1", highest$lhs)
-    parcel_num <- as.numeric(sub(".*p_(\\d+)$", "\\1", highest$rhs))
+    parcel_num <- as.numeric(sub(".*_p(\\d+)$", "\\1", highest$rhs))
     
     return(list(
         loading = highest,
@@ -565,74 +571,54 @@ FindHighestConstraintDeviation = function(fit_obj, constrained_fit, freed_constr
 
 #TestConfigural, TestWeak
 #TestWeak
-Tcc = FitAndExtractIndices(TestConfigural,Temperament)
-Tww = FitAndExtractIndices(TestWeak,Temperament)
-FindHighestConstraintDeviation(Tcc,Tww)
-standardizedsolution(Tcc$fit) |> 
-             filter(op=="=~") |> 
-             mutate(MeanEst = mean(est.std)) |>
-             mutate(MeanDev = abs(MeanEst-est.std)) |>
-            arrange(-MeanDev)
+#Tcc = FitAndExtractIndices(TestConfigural,Temperament)
+##Tww = FitAndExtractIndices(TestWeak,Temperament)
+#FindHighestConstraintDeviation(Tcc,Tww)
+#standardizedsolution(Tcc$fit) |> 
+#3             filter(op=="=~") |> 
+#             mutate(MeanEst = mean(est.std)) |>
+#3             mutate(MeanDev = abs(MeanEst-est.std)) |>
+#            arrange(-MeanDev)
   
+#FindHighestConstraintDeviation(FitAndExtractIndices(TestConff$MeasurementModelBlocks[[1]],Temperament),
+#                              FitAndExtractIndices(TestWeakk$MeasurementModelBlocks[[1]],Temperament),
+#                              NULL)
+
+#LLL = FindHighestConstraintDeviation(FitAndExtractIndices(TestConff$MeasurementModelBlocks[[1]],Temperament),
+#                             FitAndExtractIndices(TestWeakk$MeasurementModelBlocks[[1]],Temperament),   #                       NULL)
+#LLL
+
+#tt = FitAndExtractIndices(TestWeakk$MeasurementModelBlocks[[1]],Temperament)
+#3         tt                 
+#standardizedSolution(tt$fit) |> filter(op == '=~') |> filter(!(grepl("W05",lhs) &
+#                                                               grepl(paste0("p_",3,"$"),rhs)))
+#
+#
+#            current_solution <- current_solution |>
+#                filter(!(grepl(constraint$wave, lhs) & 
+#                        grepl(paste0("p_", constraint$parcel, "$"), rhs)))
 ```
 
 ```{r}
-##Initial Approach to identifying which loading constraint to free is Below:
-
-FindHighestLoadingOLD = function(fit_obj, freed_constraints = NULL) {
-    std_solution = standardizedSolution(fit_obj$fit) |> 
-                   filter(op == '=~')
-    
-    # If we have freed constraints, exclude them from consideration
-    if (!is.null(freed_constraints)) {
-        for (constraint in freed_constraints) {
-            # Exclude combinations of wave and parcel that we've already freed
-            std_solution <- std_solution |>
-                filter(!(grepl(constraint$wave, lhs) & 
-                        grepl(paste0("p_", constraint$parcel, "$"), rhs)))
-        }
-    }
-    
-    # Get highest from remaining options
-    std_solution <- std_solution |> arrange(-est.std)
-    highest <- head(std_solution, 1)
-    
-    wave <- sub("(W\\d+).*", "\\1", highest$lhs)
-    parcel_num <- as.numeric(sub(".*p_(\\d+)$", "\\1", highest$rhs))
-    
-    return(list(
-        loading = highest,
-        wave = wave,
-        parcel_num = parcel_num,
-        full_lhs = highest$lhs,
-        full_rhs = highest$rhs
-    ))
-}
-
-FindHighestLoadingOLD(WWW)
-
-```
-
-```{r}
-
-strsplit(WBlocks$MeasurementBlock, "\n")
-WBlocks$MeasurementBlock
-typeof(WBlocks$MeasurementBlock)
-print(WBlocks$MeasurementBlock)  # Should show multiple lines with [1], [2], etc.
-print(typeof(WBlocks$MeasurementBlock))  # Shows "character"
-print(length(WBlocks$MeasurementBlock)) 
+#strsplit(WBlocks$MeasurementBlock, "\n")
+#WBlocks$MeasurementBlock
+#typeof(WBlocks$MeasurementBlock)
+#print(WBlocks$MeasurementBlock)  # Should show multiple lines with [1], [2], etc.
+#print(typeof(WBlocks$MeasurementBlock))  # Shows "character"
+#print(length(WBlocks$MeasurementBlock)) 
 
 ```
 
 ### Modify Weak Model By Freeing One Loading at A Time
 
 ```{r}
-
 ModifyWeakModel <- function(model_blocks, loading_info, person_prefix) {
     if(is.null(model_blocks$MeasurementBlock)) {
         stop("Invalid model_blocks: MeasurementBlock is missing")
     }
     
+    NumbLatentVars = CountNumberOfLatentVariables(model_blocks)
+    message(paste0("ModifyWeak Initial # of Latent Vars: ",NumbLatentVars))
     measurement_lines = model_blocks$MeasurementBlock
     
     print(paste("Freeing lambda", loading_info$parcel_num, 
@@ -644,15 +630,18 @@ ModifyWeakModel <- function(model_blocks, loading_info, person_prefix) {
     # Track if modification was made
     modification_made <- FALSE
     
-    for(i in seq_along(measurement_lines)) {
-        if(grepl(loading_info$wave, measurement_lines[i])) {
+    for (i in seq_along(measurement_lines)) {
+        if (grepl(loading_info$wave, measurement_lines[i])) {
             old_line <- measurement_lines[i]
-            measurement_lines[i] = gsub(
-                paste0(person_prefix,"lambda", loading_info$parcel_num, "\\*"),
-                "",
+            
+            # Replace the specific constrained term but keep NA* intact
+            measurement_lines[i] <- gsub(
+                paste0(person_prefix, "lambda", loading_info$parcel_num, "\\*(", loading_info$full_rhs, ")"),
+                "\\1",  # Keep only the indicator without the constraint prefix
                 measurement_lines[i]
             )
-            if(old_line != measurement_lines[i]) {
+            
+            if (old_line != measurement_lines[i]) {
                 modification_made <- TRUE
             }
         }
@@ -662,8 +651,10 @@ ModifyWeakModel <- function(model_blocks, loading_info, person_prefix) {
         warning("No modifications were made to the model")
     }
     
-    modified_blocks <- model_blocks
-    modified_blocks$MeasurementBlock <- paste(measurement_lines, collapse = "\n")
+    modified_blocks = model_blocks
+    modified_blocks$MeasurementBlock = paste(measurement_lines, collapse = "\n")
+    
+    message(paste0("ModifyWeak Final # of Latent Vars: ",CountNumberOfLatentVariables(  modified_blocks)))
     return(modified_blocks)
 }
 
@@ -672,6 +663,55 @@ ModifyWeakModel <- function(model_blocks, loading_info, person_prefix) {
 #cat(wwwww$MeasurementBlock)
 #cat(FormatLavaanString(WBlocks))
 #cat(FormatLavaanString(wwwww))
+
+#model_blocksT <- list(
+#    MeasurementBlock = c(
+#        "W01EffortfulControl =~ NA*FirstIndicator_p1 + Clambda1*FirstIndicator_p2 + Clambda2*SecondIndicator_p3",
+#        "W03EffortfulControl =~ NA*AnotherFirst_p1 + Clambda1*AnotherFirst_p2 + Clambda2*SecondIndicator_p3"
+#    )
+#)
+#
+#loading_infoT <- list(
+#    parcel_num = 1,
+#    wave = "W01",
+#    full_lhs = "W01EffortfulControl",
+#    full_rhs = "FirstIndicator",
+#    loading = list(est.std = 0.75)
+#)
+#
+#3 gsub(
+#3                paste0(person_prefix, "lambda", loading_info$parcel_num, "\\*(", loading_info$full_rhs, ")"),
+#3                "\\1",  # Keep only the indicator without the constraint prefix
+#                measurement_lines[i]
+#3            )
+
+
+#ModifyWeakModel(model_blocksT, loading_infoT, "C")
+
+#TuneConfiguralToWeak(TestConff$MeasurementModelBlocks[[1]],
+##                     TestWeakk$MeasurementModelBlocks[[1]], 
+#                              Temperament, 
+#                                delta_cfi_threshold = 0.01, 
+#3                                max_iterations = 20,
+#                                person_prefix = "c")
+
+
+#LLL = FindHighestConstraintDeviation(FitAndExtractIndices(TestConff$MeasurementModelBlocks[[1]],Temperament),
+#3                             FitAndExtractIndices(TestWeakk$MeasurementModelBlocks[[1]],Temperament),NULL)
+#LLL
+#cat(FormatLavaanString(ModifyWeakModel(TestWeakk$MeasurementModelBlocks[[1]],LLL,'c')))
+
+#lq1 = ModifyWeakModel(TestWeakk$MeasurementModelBlocks[[1]],LLL,'c')
+#lq1$
+#mh = list()
+#mh = list(
+#  wave = LLL$wave,
+#  parcel = LLL$parcel_num,
+#  loading = LLL$current_loading,
+##)
+#FindHighestConstraintDeviation(FitAndExtractIndices(lq1,Temperament),
+#                               FitAndExtractIndices(TestWeakk$MeasurementModelBlocks[[1]],Temperament),
+#                                                    mh )
 ```
 
 ### Partial Weak
@@ -719,10 +759,14 @@ TuneConfiguralToWeak <- function(Configural, Weak, data,
             ))
         }
         
+       # message("No such Luck")
         # Find and implement modification
         highest_loading_info <- FindHighestConstraintDeviation(conf_obj, weak_obj, modifications_history)
+        #message("HLInfo")
+        #print(highest_loading_info)
         current_weak_blocks <- ModifyWeakModel(current_weak_blocks, highest_loading_info, person_prefix)
-        
+       # print("ModelWasUpdates?")
+        #print(current_weak_blocks$MeasurementBlock)
         # Update history
         modifications_history[[iteration]] <- list(
             wave = highest_loading_info$wave,
@@ -744,7 +788,7 @@ TuneConfiguralToWeak <- function(Configural, Weak, data,
     ))
 }
 
-mmm = TuneConfiguralToWeak(TestConfigural, TestWeak,Temperament)
+#mmm = TuneConfiguralToWeak(TestConfigural, TestWeak,Temperament)
 #mmm$final_blocks
 ```
 
@@ -760,17 +804,16 @@ TransferWeakToStrong <- function(adjusted_weak_blocks, strong_blocks) {
     new_strong_blocks$MeasurementBlock <- adjusted_weak_blocks$MeasurementBlock
     return(new_strong_blocks)
 }
-
-updatedstrong = TransferWeakToStrong(mmm$final_blocks,TestStrong)
-cat(FormatLavaanString(updatedstrong))
+#updatedstrong = TransferWeakToStrong(mmm$final_blocks,TestStrong)
+#cat(FormatLavaanString(updatedstrong))
 ```
 
 ```{r}
-www_ = FitAndExtractIndices(FormatLavaanString(mmm$final_blocks),
-                                               Temperament,T)
-
-mmm_ = FitAndExtractIndices(FormatLavaanString(updatedstrong),
-                                               Temperament,T)
+#www_ = FitAndExtractIndices(FormatLavaanString(mmm$final_blocks),
+#                                               Temperament,T)
+#
+#mmm_ = FitAndExtractIndices(FormatLavaanString(updatedstrong),
+ #                                              Temperament,T)
 #ttt = MapParameterNames(mmm_)
 #ttt$param_map
 #ttt$score_tests
@@ -780,10 +823,19 @@ mmm_ = FitAndExtractIndices(FormatLavaanString(updatedstrong),
 ```
 
 ```{r}
-grepl("^W0[1-9]_.*$", "W01jrftlvkn")
+#grepl("^W0[1-9]_.*$", "W01jrftlvkn")
+#
+#freeed_intercepts <- list(
+#    list(parcel_name = "A", other_info = 1),
+#    list(parcel_name = "B", other_info = 2),
+#    list(parcel_name = "C", other_info = 3)
+#)
+# Extracting parcel_name using sapply
+#sapply(freeed_intercepts, `[[`, "parcel_name")
 ```
 
 #### Identifying Which Intercept To Free
+
 ```{r}
 FindHighestInterceptDeviation <- function(fit_obj, constrained_fit, freed_intercepts = NULL) {
     # Get standardized solutions from both models and filter for intercepts
@@ -797,12 +849,10 @@ FindHighestInterceptDeviation <- function(fit_obj, constrained_fit, freed_interc
     
     # If we have previously freed intercepts, exclude them
     if (!is.null(freed_intercepts)) {
-        for (intercept in freed_intercepts) {
-            current_solution <- current_solution |>
-                filter(lhs != intercept$parcel_name)
-        }
+        current_solution <- current_solution |>
+            filter(!lhs %in% sapply(freed_intercepts, `[[`, "parcel_name"))
     }
-    
+        
     # Join solutions to compare intercepts
     comparison <- current_solution |>
         left_join(
@@ -832,20 +882,20 @@ FindHighestInterceptDeviation <- function(fit_obj, constrained_fit, freed_interc
     ))
 }
 
-FindHighestInterceptDeviation(FitAndExtractIndices(TestWeak,Temperament),FitAndExtractIndices(TestStrong,Temperament))
-standardizedSolution(FitAndExtractIndices(TestWeak,Temperament)$fit)
+#FindHighestInterceptDeviation(FitAndExtractIndices(TestWeak,Temperament),FitAndExtractIndices(TestStrong,Temperament))
+#standardizedSolution(FitAndExtractIndices(TestWeak,Temperament)$fit)#
 
-FindHighestInterceptDeviation(FitAndExtractIndices(TestWeak,Temperament),FitAndExtractIndices(TestStrong,Temperament))
+#FindHighestInterceptDeviation(FitAndExtractIndices(TestWeak,Temperament),FitAndExtractIndices(TestStrong,Temperament))
 
-AAA = standardizedSolution(FitAndExtractIndices(TestStrong,Temperament)$fit) 
+#AAA = standardizedSolution(FitAndExtractIndices(TestStrong,Temperament)$fit) 
 
-AAA$op
-AAA |>  filter(op == "~1") |>
-                       filter(!grepl("^W0[1-9].*$", lhs))
+#AAA$op
+#AAA |>  filter(op == "~1") |>
+#                       filter(!grepl("^W0[1-9].*$", lhs))
 ```
 
-
 #### Strong Model Modification
+
 ```{r}
 ModifyStrongModel <- function(model_blocks, intercept_info, person_prefix) {
     # Get the intercept lines
@@ -870,8 +920,8 @@ ModifyStrongModel <- function(model_blocks, intercept_info, person_prefix) {
     }
     
     # Update the model blocks
-    modified_blocks <- model_blocks
-    modified_blocks$ParcelInterceptsBlock <- paste(intercept_lines, collapse = "\n")
+    modified_blocks = model_blocks
+    modified_blocks$ParcelInterceptsBlock  = paste(intercept_lines,collapse = "\n")
     return(modified_blocks)
 }
 #vvvv = FindHighestIntercept(www_) #using the adjusted weak model, get the thing to be freed
@@ -881,6 +931,7 @@ ModifyStrongModel <- function(model_blocks, intercept_info, person_prefix) {
 #cat(FormatLavaanString(ModifyStrongModel(updatedstrong,
 #                  vvvv,'c')))
 ```
+
 #### Creating Partial Strong Model
 
 ```{r}
@@ -950,13 +1001,12 @@ TuneWeakToStrong <- function(AdjustedWeakBlocks, StrongBlocks, data,
     ))
 }
 
-zzzz = TuneWeakToStrong(mmm$final_blocks,TestStrong,Temperament)
+#zzzz = TuneWeakToStrong(mmm$final_blocks,TestStrong,Temperament)
 ```
+
 ```{r}
-zzzz$final_comparison
+#zzzz$final_comparison
 ```
-
-
 
 # MEASUREMENT INVARIANCE
 
@@ -985,7 +1035,7 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
     results$initial_strict <- Strict_obj
     
     # Step 1: Compare Configural vs Weak
-    message("\nStep 1: Comparing Configural and Weak")
+    message("Step 1: Comparing Configural and Weak")
     ConfigWeakComparison <- CompareModels(Conf_obj, Weak_Obj)
     delta_cfi_cw <- abs(ConfigWeakComparison$delta_cfi)
     message(sprintf("Delta CFI (Config vs. Weak): %.4f", delta_cfi_cw))
@@ -1026,7 +1076,7 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
     }
     
     # Step 2: Compare Weak vs Strong
-    message("\nStep 2: Comparing Weak vs Strong")
+    message("Step 2: Comparing Weak vs Strong")
     # Re-fit strong in case it was not already re-fit, or if changed above
     Strong_Obj <- FitAndExtractIndices(Strong, data_)
     WeakStrongComparison <- CompareModels(Weak_Obj, Strong_Obj)
@@ -1153,28 +1203,36 @@ CreateFinalComparisonTable <- function(mi_results, data_) {
 }
 
 
+#eee = GenerateMIResults(ee[10,]$RatingType,ee[10,]$Construct,
+#                        ModelDirectory,
+#                        Temperament)
 
-ii = MeasurementInvariance(
-     Configural = TestConfigural,
-     Weak = TestWeak,
-     Strong = TestStrong,
-     Strict = TestStrict,
-     data_ = Temperament
- )
-ii$fit_table 
+
+
+#ii = MeasurementInvariance(
+#     Configural = TestConfigural,
+#     Weak = TestWeak,
+#     Strong = TestStrong,
+#     Strict = TestStrict,
+#     data_ = Temperament
+# )
+#ii$fit_table 
 #CreateFinalComparisonTable(ii$final_models,Temperament)
-
+#zz
 ```
+
 ```{r}
-cat(FormatLavaanString(ii$final_models$strong)) 
+c#at(FormatLavaanString(ii$final_models$strong)) 
 ```
 
 ## Table of Measurement Models
+
 ```{r}
-ii$fit_table
+#ii$fit_table
 ```
+
 ```{r}
-cat(FormatLavaanString(ii$final_models$strong))
+#c#at(FormatLavaanString(ii$final_models$strong))
 ```
 
 # ...
@@ -1216,9 +1274,11 @@ GetNumberOfParcels = function(ConstructName) {
         }
 }
 
-colnames(Temperament)
+#colnames(Temperament)
 ```
+
 ## Base Grid
+
 ```{r}
 ModelDirectory = expand_grid(RatingType,Construct,TypeOfMeasurementModel)
 
@@ -1226,8 +1286,11 @@ ModelDirectory = ModelDirectory |>
     mutate(ShortName = sapply(Construct, GetShortName),
            NumberOfParcels = sapply(Construct,GetNumberOfParcels))
 
-ModelDirectory
+#zzz = ModelDirectory |> filter(RatingType=='parent_child_mean',
+#                         Construct == 'Fear',
+#                         TypeOfMeasurementModel=='Strict')
 ```
+
 ## Generating ModelStrings
 
 ```{r}
@@ -1244,11 +1307,12 @@ ModelDirectory = AAA = ModelDirectory |>
 
 #AAA
 #cat(FormatLavaanString(AAA$MeasurementModelBlocks[[61]]))
-head(ModelDirectory,1)$MeasurementModelBlocks[[1]]
+#head(ModelDirectory,1)$MeasurementModelBlocks[[1]]
 
 ```
+
 ```{r}
-GenerateMIResults = function(RatingType_, Construct_, ModelDirectory){
+GenerateMIResults = function(RatingType_, Construct_, ModelDirectory, Data_){
     QuadModel = ModelDirectory |> 
         filter(RatingType == RatingType_,
                Construct == Construct_)
@@ -1264,7 +1328,7 @@ GenerateMIResults = function(RatingType_, Construct_, ModelDirectory){
         Weak$MeasurementModelBlocks[[1]], 
         Strong$MeasurementModelBlocks[[1]], 
         Strict$MeasurementModelBlocks[[1]], 
-        Temperament
+        Data_
     )
     
     Status = Result$status
@@ -1273,17 +1337,36 @@ GenerateMIResults = function(RatingType_, Construct_, ModelDirectory){
     FinalModelToReturn = Result$final_models[[ModelAchieved]]
     DeltaCFIs = Result$delta_cfis
     
-    #print("------------")
-    #print(str(FinalModels))
-    ## Now: Fit Measures for Each Model
-    #tb = CreateFinalComparisonTable(FinalModels, Temperament)
-    
+   
     return(list(
         ModelAchieved = ModelAchieved,
         FinalModel = FinalModelToReturn,
         FitTable = Result$fit_table
     ))
 }
+
+```
+
+```{r}
+#tests:
+ee =head(ModelDirectory |> 
+        select(RatingType, Construct) |> 
+        distinct(),10)
+ee[10,]
+
+eee = GenerateMIResults(ee[10,]$RatingType,ee[10,]$Construct,
+                        ModelDirectory,
+                        Temperament)
+
+zzz = ModelDirectory |> filter(RatingType=='parent_child_mean',
+                         Construct == 'Fear',
+                         TypeOfMeasurementModel=='Strict')
+zz = ModelDirectory |> filter(RatingType=='parent_child_mean',
+                         Construct == 'Fear')
+
+GenerateMIResults('parent_child_mean','EffortfulControl',ModelDirectory,Temperament)
+
+
 ```
 
 ```{r}
@@ -1299,7 +1382,8 @@ RunAllCombinations <- function(ModelDirectory) {
             MI_Results = list(GenerateMIResults(
                 RatingType, 
                 Construct, 
-                ModelDirectory
+                ModelDirectory,
+                Temperament
             ))
         ) |>
         mutate(
@@ -1311,37 +1395,35 @@ RunAllCombinations <- function(ModelDirectory) {
     return(results)
 }
 
-ee =head(ModelDirectory |> 
-        select(RatingType, Construct) |> 
-        distinct(),10)
-ee[10,]
-eee = GenerateMIResults(ee[10,]$RatingType,ee[10,]$Construct, ModelDirectory)
-eee$ModelAchieved
-qq = RunAllCombinations(head(ModelDirectory,4))
-qq[['FitTable']]
+GlobalMeasurementInvariance = RunAllCombinations(ModelDirectory)
+save(GlobalMeasurementInvariance,file="TemperamentMITuningAllModels_12_21_2024.RData")
+load("TemperamentMITuningAllModels_12_21_2024.RData")
+```
+
+##TESTING
+
+```{r}
+GlobalMeasurementInvariance
 ```
 
 ## Table of Measurement Models and Fits
+
 ```{r}
 library(knitr)
 library(kableExtra)
 
-formatted_tables <- qq |>
+formatted_tables =  GlobalMeasurementInvariance |>
     rowwise() |>
     mutate(
         FitTable = list(MI_Results$FitTable),  # Make sure this is a data frame
         ModelAchieved = MI_Results$ModelAchieved
     ) 
 
-# Check the structure
-str(formatted_tables$FitTable[[1]])
-formatted_tables
-qq$FitTable[[1]]
+#formatted_tables
 ```
 
 ```{r}
-
-combined_table <- formatted_tables |>
+combined_table = formatted_tables |>
     mutate(
         FitTable = list(
             FitTable |>
@@ -1357,18 +1439,20 @@ combined_table <- formatted_tables |>
     bind_rows()
 
 #combined_table = combined_table |> mutate(RatingType = if)
+combined_table
 ```
 
 ```{r}
 # Identify which rows achieved something
 achieved_rows <- which(combined_table$IsAchieved)
 
+warning("THIS CODE IS NOT YET FINALIZED. Subheadings are OUT OF ORDER")
 
 # Compute indices for pack_rows based on the order in combined_table
-indices <- combined_table %>%
-  group_by(RatingType, Construct) %>%
-  summarize(n = n(), .groups = "drop") %>%
-  mutate(group_name = paste(Construct, sep = " - ")) %>%
+indices <- combined_table |>
+  group_by(RatingType, Construct) |>
+  summarize(n = n(), .groups = "drop") |>
+  mutate(group_name = paste(Construct, sep = " - "))|>
   # The following `pull` creates a named vector of counts (n) with names (group_name)
   pull(n, name = group_name)
 
@@ -1401,20 +1485,305 @@ combined_table %>%
     general_title = ""
   )
 ```
-# TO DO:
+
+# ....
 
 
-THEN:
-  FUNCTION: Convert TO Univariate Growth Curve Model
-    TABLE THOSE FIT STATS
-THEN:
-  Run same auto-MI thing over the personality variables? Or just use the ones from the last study?
-  
-THEN:
-  Use code from previous: braid into bivariate models
-  Fit
-  etc. 
+# UNIVARIATE GROWTH CURVES
+
 ```{r}
 
-qq
+GenerateUnivariateGrowthCurve <- function(model_blocks, slope_weights, 
+                                          construct_name, rating_suffix, person_prefix) {
+
+    block = model_blocks$MeasurementBlock
+    if (length( block) == 1) {
+      # It's a single multi-line string, so split on "\n"
+      measurement_lines <- unlist(strsplit(block, "\n"))
+    } else {
+      # It's already a vector
+      measurement_lines <- block
+    }
+
+    # Extract Latent Variable Names
+    latent_vars <- gsub(" =~.*", "", measurement_lines)
+    #this works by substituing the rest of the string to be blank!
+  
+    message(paste(length(latent_vars))," latent variables detected")
+    if (length(latent_vars)!=4) {
+      print(model_blocks$MeasurementBlock)
+    }
+    # Create intercept syntax
+    intercept_line <- paste0(
+        person_prefix, construct_name, "Intercept =~ ",
+        paste0("1*", latent_vars, collapse = " + ")
+    )
+    
+    # Create slope syntax
+    slope_line <- paste0(
+        person_prefix, construct_name, "Slope =~ ",
+        paste0(slope_weights, "*", latent_vars, collapse = " + ")
+    )
+    
+    # Add growth curve regressions
+    growth_regressions <- c(
+        paste0(person_prefix, construct_name, "Intercept ~ 0"),
+        paste0(person_prefix, construct_name, "Slope ~ 1")
+    )
+    
+    # Add growth curve covariances
+    growth_covariances <- c(
+        paste0(person_prefix, construct_name, "Intercept ~~ ", 
+               person_prefix, construct_name, "Intercept"),
+        paste0(person_prefix, construct_name, "Slope ~~ ", 
+               person_prefix, construct_name, "Slope"),
+        paste0(person_prefix, construct_name, "Intercept ~~ ", 
+               person_prefix, construct_name, "Slope")
+    )
+    
+    # Append the new growth curve syntax
+   model_blocks$GrowthCurveBlock <- paste(
+      intercept_line,
+      "\n\n",  # Newline between sections
+      slope_line,
+      "\n\n",
+      paste(growth_regressions, collapse = "\n"),
+      "\n\n",
+      paste(growth_covariances, collapse = "\n"),
+      collapse = "\n\n\n"
+  )
+    return(model_blocks)
+}
+
 ```
+
+```{r}
+test
+ttest = GenerateUnivariateGrowthCurve(test[[1]],c(1,2,3,4),
+                              "EffortfulControl",
+                              "parent_child_mean",
+                              "Child")
+
+#cat(FormatLavaanString(ttest))
+
+length(gsub(" =~.*", "", UnivariateTempCurves[['MeasurementModel']][[6]]$MeasurementBlock))
+cat(UnivariateTempCurves[['MeasurementModel']][[6]]$MeasurementBlock)
+
+```
+
+## & Testing &
+
+```{r}
+#T1 = GenerateMIResults('parent_child_mean','EffortfulControl',ModelDirectory,Temperament)
+#T2 = GenerateMIResults('parent_child_mean','Fear',ModelDirectory,Temperament)
+
+#str(T1$FinalModel$MeasurementBlock)
+#str(T2$FinalModel$MeasurementBlock)
+
+#cat(FormatLavaanString(GenerateUnivariateGrowthCurve(T1$FinalModel,CenteredSlopeWeights,
+#                              "EffortfulControl",
+ #                             "parent_child_mean",
+ #                             "Child")))
+
+#cat(FormatLavaanString(TEST$MeasurementModel[[1]]))
+
+#gsub(" =~.*", "",T1$FinalModel$MeasurementBlock)
+
+
+#paste0(
+#        'c', 'FEAR', "Intercept =~ ",
+#        paste0("1*", gsub(" =~.*", "",T2$FinalModel$MeasurementBlock), collapse = " + ")
+#    )
+
+#cat(FormatLavaanString(GenerateUnivariateGrowthCurve(T2$FinalModel,CenteredSlopeWeights,
+#                              "Fear",
+#                              "parent_child_mean",
+#                              "Child")))
+
+#qqq = UnivariateTempCurves |> filter(RatingType=='parent_child_mean',
+#                               Construct == 'Fear') |> pull(MeasurementModel)
+
+#cat(FormatLavaanString(GenerateUnivariateGrowthCurve(qqq[[1]],CenteredSlopeWeights,
+#                              "Fear",
+#                              "parent_child_mean",
+#                              "Child")))
+
+```
+
+## Getting Slope Weights
+
+```{r}
+head(Temperament)
+Temperament |> select(contains('age')) |> summarise(across(everything(), mean, na.rm = TRUE))
+```
+
+```{r}
+BaselineSlopeWeights = c(0,1.943, 3.891,5.936)
+Temperament |> select(contains('age')) |> summarise(across(everything(), mean, na.rm = TRUE)) - 13.80186
+CenteredSlopeWeights = c(-2.934,-0.991,0.957,3.002)
+```
+
+## Setting up ULGC syntax
+
+```{r}
+UnivariateTempCurves = GlobalMeasurementInvariance |> 
+  select(RatingType, Construct, FinalModel) |>
+  rename(MeasurementModel = FinalModel)
+
+UnivariateTempCurves = UnivariateTempCurves  |> mutate(UnivarGCSyntax =
+                                        list(GenerateUnivariateGrowthCurve(MeasurementModel,
+                                                                    CenteredSlopeWeights,
+                                                                    Construct,
+                                                                    RatingType,'Child'))) |> select(-MeasurementModel)
+#FormatLavaanString(UnivariateTempCurves$UnivarGCSyntax[[1]])
+UnivariateTempCurves
+```
+
+## Fitting Univars in pararllel
+
+```{r}
+
+UnivariateModelFitObjects <- future_apply(UnivariateTempCurves,
+  MARGIN = 1,
+  FUN = function(x) {
+    ModelString = FormatLavaanString(x[["UnivarGCSyntax"]])
+    #print(ModelString)
+    lavaan(
+      model = ModelString, # lavaan and not growth()
+      data = ZTemperament,
+      missing = "fiml",
+      parallel = "multicore",
+      estimator = "MLR",
+      control = list(
+      iter.max = 300,
+      em.h1.iter.max = 500
+      )
+    ) # default
+  },
+  future.seed=TRUE)
+
+```
+
+```{r}
+UnivariateModelFitObjects 
+save(UnivariateModelFitObjects, file = "FittedUnivariateModelsObjects_Temperament_12_21_2024.RData")
+```
+
+### Saving
+
+```{r}
+
+AllUnivariateStandardizedSolutions <- future_lapply(UnivariateModelFitObjects, FUN = {
+  function(x) standardizedsolution(x)
+}, future.seed = TRUE)
+
+save(AllUnivariateStandardizedSolutions, file = "AllUnivariateModelsStandardizedSolutions_Temperament_12_21_2024.RData")
+
+UnivariateTempCurves$StandardizedSolution <- AllUnivariateStandardizedSolutions
+```
+## Extracting Intercept-Level Correlations
+
+```{r}
+UnivariateTempCurves[['StandardizedSolution']][[1]]
+```
+```{r}
+GetSlopeInterceptCorrelation <- function(row) {
+  # First, we record some values from the row in question
+  solution <- row$StandardizedSolution
+  RatingType <- row$RatingType
+  Construct <- row$Construct
+  person = 'Child'
+  Rating = ''
+  if (RatingType == 'parent_child_mean') {
+    Rating = 'ParentChildComposite'
+  } else if (RatingType == 'child_mean') {
+    Rating = 'ChildOnly'
+  } else if (RatingType == 'mom_dad_mean') {
+    Rating = 'MomDadComposite'
+  }
+  
+  LatentInterceptText <- paste0(person, Construct, "Intercept")
+  LatentSlopeText <- paste0(person, Construct, "Slope")
+
+  # get the row
+  filtered_row <- solution |>
+    filter(
+      op == "~~",
+      lhs == LatentInterceptText,
+      rhs == LatentSlopeText
+    ) |>
+    select(lhs, op, rhs, est.std, pvalue, ci.lower, ci.upper)
+
+  #print(filtered_row)
+
+  # add the relevant data back in: we aren't saving this to the original table; we are creating a new one.
+  NewRow <- filtered_row |>
+    mutate(
+      RatingType = Rating,
+      Construct = Construct,
+    )
+
+  return(NewRow)
+}
+
+
+UnivariateSlopeInterceptEstimateRows <- future_apply(UnivariateTempCurves,
+  MARGIN = 1,
+  FUN = function(row) {
+    GetSlopeInterceptCorrelation(row)
+  }) |> bind_rows()
+write.csv(UnivariateSlopeInterceptEstimateRows |> arrange(RatingType,est.std),"UnivariateSlopeInterceptCorrelations_Temperament_12_21_2024.csv")
+UnivariateSlopeInterceptEstimateRows |> arrange(RatingType,est.std)
+```
+## Kabling
+
+```{r}
+warning("THIS IS NOT FINAL KABLE CODE. IT IS A WORK IN PROGRESS. ADJUSTMENTS ARE NEEDED.")
+UnivariateSlopeInterceptEstimateRows |> select(Construct,RatingType,est.std,pvalue,ci.lower,ci.upper) |> 
+  kable(
+    digits = 3,
+    align = c('c', 'c', 'c', 'c', 'c', 'c'), # Adjust alignment to match the new number of columns
+    caption = "Slope-Intercept Correlations for Univariate Growth Curves",
+    booktabs = TRUE
+  ) %>%
+  kable_styling(
+    bootstrap_options = "none",  
+    full_width = FALSE,
+    font_size = 12
+  ) %>%
+  # Adjust header spans to match the new column structure.
+  # For example, if now you have 1 column of 'Group Info' (RatingType),
+  # 1 column for 'Model', and 4 columns of fit indices, sum them up accordingly.
+  #add_header_above(c("Group Info" = 1, "Model" = 1, "Fit Indices" = 4)) %>%
+  footnote(
+    general = "Note. CFI = Comparative Fit Index; RMSEA = Root Mean Square Error of Approximation; CI = Confidence Interval.",
+    threeparttable = TRUE,
+    general_title = ""
+  )
+```
+
+# ...
+# PARENT PERSONALITY
+Here we auto generate all MI models and use the same genera procedure as above?
+```{r}
+PersonalityTraits = c("Extraversion","Agreeableness","Conscientiousness","Neuroticism","Openness")
+Parents = c("Mom","Dad")
+PersonalityParcels = c("1","2","3")
+
+
+PersonalityModelDirectory = expand_grid(....)
+
+#Outline of what comes next:
+#1) Generate MI models for all personality traits
+#2) Fit all models
+#3) Extract all standardized solutions
+#4) Extract all slope-intercept correlations
+#5) Kable the slope-intercept correlations
+
+
+```
+
+
+TODO: a) Run every model through MI tuning b) code to fit the Univar LGCS c) TABLE THOSE Intercept-Slope Covariance Stats d) Run same auto-MI thing over the personality variables? Or just use the ones from the last study?
+
+THEN: Use code from previous: braid into bivariate models Fit etc.
