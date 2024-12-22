@@ -271,7 +271,7 @@ GenerateParcelCovariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPer
 }
 ```
 
-## Main Model Generation Function
+# Generate Measurement ModelFunction
 
 ```{r}
 
@@ -1439,7 +1439,7 @@ combined_table = formatted_tables |>
     bind_rows()
 
 #combined_table = combined_table |> mutate(RatingType = if)
-combined_table
+combined_table |> filter(is.na(Construct))
 ```
 
 ```{r}
@@ -1484,6 +1484,78 @@ combined_table %>%
     threeparttable = TRUE,
     general_title = ""
   )
+
+```
+```{r}
+Combined_table2 = combined_table |> 
+  mutate(RatingType = case_when(
+    RatingType == 'parent_child_mean' ~ 'Parent-Child Composite',
+    RatingType == 'child_mean' ~ 'Child Self Rating',
+    RatingType == 'mom_dad_mean' ~ 'Parental Observer Rating'
+  )) |> 
+  mutate(Construct = case_when(
+    Construct == 'EffortfulControl' ~ 'Effortful Control',
+    Construct == 'Activation' ~ 'Activation Control',
+    Construct == 'Attentional' ~ 'Attentional Control',
+    Construct == 'Inhibitory' ~ 'Inhibitory Control',
+    Construct == 'NegativeEmotionality' ~ 'Negative Emotionality',
+    Construct == 'DepressedM' ~ 'Depressed Mood',
+    Construct == 'Affiliation' ~ 'Affiliation',
+    Construct == 'Fear' ~ 'Fear',
+    Construct == 'Frustration' ~ 'Frustration',
+    Construct == 'Surgency' ~ 'Surgency',
+    .default = Construct  # This catches any values not explicitly matched
+  ))
+Combined_table2 
+combined_table
+Combined_table2  |> filter(is.na(Construct))
+```
+
+```{r}
+CombinedWide = Combined_table2  |>
+  pivot_wider(
+    id_cols = c(Construct, Model),
+    names_from = RatingType,
+    values_from = c(Chi.Square, df, CFI, RMSEA),
+    names_sep = "_"
+  )
+
+colnames(CombinedWide)
+
+CombinedWideOrdered = CombinedWide|>
+  select(
+    Construct, Model,
+    # Parent-Child Composite metrics
+    ends_with("Parent-Child Composite"),
+    # Child Self Rating metrics
+    ends_with("Child Self Rating"),
+    # Parental Observer Rating metrics
+    ends_with("Parental Observer Rating")
+  )
+
+CombinedWideOrdered |>  kable(
+    format = "html",
+    digits = 3,
+    caption = "Model Fit Statistics by Rating Type",
+    col.names = c(
+      "Construct", "Model",
+      # Parent-Child Composite
+      "χ²", "df", "CFI", "RMSEA",
+      # Child Self Rating
+      "χ²", "df", "CFI", "RMSEA",
+      # Parental Observer Rating
+      "χ²", "df", "CFI", "RMSEA"
+    )
+  ) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), 
+                full_width = TRUE) |>
+  add_header_above(c(" " = 2,
+                    "Parent-Child Composite" = 4,
+                    "Child Self Rating" = 4,
+                    "Parental Observer Rating" = 4)) |>
+  row_spec(0, align = "c") |>
+  column_spec(1:2, bold = TRUE)
+
 ```
 
 # ....
@@ -1734,33 +1806,100 @@ UnivariateSlopeInterceptEstimateRows <- future_apply(UnivariateTempCurves,
   }) |> bind_rows()
 write.csv(UnivariateSlopeInterceptEstimateRows |> arrange(RatingType,est.std),"UnivariateSlopeInterceptCorrelations_Temperament_12_21_2024.csv")
 UnivariateSlopeInterceptEstimateRows |> arrange(RatingType,est.std)
+UnivariateSlopeInterceptEstimateRows
 ```
 ## Kabling
 
 ```{r}
-warning("THIS IS NOT FINAL KABLE CODE. IT IS A WORK IN PROGRESS. ADJUSTMENTS ARE NEEDED.")
-UnivariateSlopeInterceptEstimateRows |> select(Construct,RatingType,est.std,pvalue,ci.lower,ci.upper) |> 
+UnivariateSlopeInterceptEstimateRows |>
+  distinct(RatingType) |>
+  pull()
+
+UnivariateSlopeInterceptEstimateRows |>
+  distinct(Construct) |>
+  pull()
+UnivariateSlopeInterceptEstimateRows |>
+  slice(1:5) |>
+  select(Construct, RatingType, est.std, pvalue, ci.lower, ci.upper)
+
+step1 <- UnivariateSlopeInterceptEstimateRows |>
+  mutate(RatingType = case_when(
+    RatingType == 'ParentChildComposite' ~ 'Parent-Child Composite',
+    RatingType == 'ChildOnly' ~ 'Child Self Rating',
+    RatingType == 'MomDadComposite' ~ 'Parental Observer Rating'
+  ))
+step1 
+step2 <- step1 |>
+  mutate(Construct = case_when(
+    Construct == 'EffortfulControl' ~ 'Effortful Control',
+    Construct == 'Activation' ~ 'Activation Control',
+    Construct == 'Attentional' ~ 'Attentional Control',
+    Construct == 'Inhibitory' ~ 'Inhibitory Control',
+    Construct == 'NegativeEmotionality' ~ 'Negative Emotionality',
+    Construct == 'DepressedM' ~ 'Depressed Mood',
+    Construct == 'Fear' ~ 'Fear',
+    Construct == 'Frustration' ~ 'Frustration',
+    Construct == 'Surgency' ~ 'Surgency',
+    Construct == 'Affiliation' ~ 'Affiliation',
+    .default = Construct
+  ))
+
+UnivariateSlopeInterceptEstimateRows_wide = step2 |>
+  pivot_wider(
+    id_cols = Construct,
+    names_from = RatingType,
+    values_from = c(est.std, pvalue, ci.lower, ci.upper),
+    names_sep = "_"
+  )
+colnames(UnivariateSlopeInterceptEstimateRows_wide)
+```
+
+```{r}
+UnivariateSlopeInterceptEstimateRows_wide |>
+  select(
+    Construct,
+    # Parent-Child Composite metrics
+    ends_with("Parent-Child Composite"),
+    # Child Self Rating metrics
+    ends_with("Child Self Rating"),
+    # Parental Observer Rating metrics
+    ends_with("Parental Observer Rating")
+  ) |>
   kable(
+    format = "html",
     digits = 3,
-    align = c('c', 'c', 'c', 'c', 'c', 'c'), # Adjust alignment to match the new number of columns
-    caption = "Slope-Intercept Correlations for Univariate Growth Curves",
-    booktabs = TRUE
-  ) %>%
+    align = c('l', rep('c', 12)),  # Left align construct, center others
+    caption = "Temperament Slope-Intercept by Rating Type",
+    col.names = c(
+      "Construct",
+      # Parent-Child Composite
+      "β", "p", "95% CI LL", "95% CI UL",
+      # Child Self Rating
+      "β", "p", "95% CI LL", "95% CI UL",
+      # Parental Observer Rating
+      "β", "p", "95% CI LL", "95% CI UL"
+    )
+  ) |>
   kable_styling(
-    bootstrap_options = "none",  
-    full_width = FALSE,
+    bootstrap_options = c("striped", "hover"),
+    full_width = TRUE,
     font_size = 12
-  ) %>%
-  # Adjust header spans to match the new column structure.
-  # For example, if now you have 1 column of 'Group Info' (RatingType),
-  # 1 column for 'Model', and 4 columns of fit indices, sum them up accordingly.
-  #add_header_above(c("Group Info" = 1, "Model" = 1, "Fit Indices" = 4)) %>%
+  ) |>
+  add_header_above(c(" " = 1,
+                    "Parent-Child Composite" = 4,
+                    "Child Self Rating" = 4,
+                    "Parental Observer Rating" = 4)) |>
+  row_spec(0, align = "c", bold = TRUE) |>
+  column_spec(1, bold = FALSE) |>  # APA doesn't bold the first column
   footnote(
-    general = "Note. CFI = Comparative Fit Index; RMSEA = Root Mean Square Error of Approximation; CI = Confidence Interval.",
-    threeparttable = TRUE,
-    general_title = ""
+    general = "Note. CI = confidence interval; LL = lower limit; UL = upper limit. Bold values indicate p < .05.",
+    general_title = "",
+    threeparttable = TRUE
   )
 ```
+
+
+
 
 # ...
 # PARENT PERSONALITY
