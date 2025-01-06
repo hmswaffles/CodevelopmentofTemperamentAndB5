@@ -18,7 +18,10 @@ format:
     self-contained: true
 ---
 
-#To Do!
+# General Outline
+Part 1: code to generate the four measurement models / lavaan strings
+Part 2: code to "auto-tune"
+
 
 #Housekeeping
 ```{r}
@@ -82,9 +85,7 @@ colnames(Temperament) = str_replace_all(colnames(Temperament), "parcel", "p")
 Temperament = Temperament |>  select(-X)
 ```
 
-# Auto-generating Measurement Models
-
-### Helper Functions
+# PART 1: Auto-generating Measurement Models
 
 ```{r}
 
@@ -361,7 +362,12 @@ cat(FormatLavaanString(GenerateBasicMeasurementModel("Strong",
                              4)))
 ```
 
+Uncomment this section to see this thing in action!
+
 ```{r}
+# to do: instead of commenting out these blocks or erasing the testing bits so that this whole file can be run at the click of a button, make a INCLUD_TESTING boolean that gets set at the the top of the file...
+
+
 #head(Temperament)
 #Blocks = GenerateBasicMeasurementModel("Configural",
 #                              "EffortfulControl",
@@ -406,7 +412,7 @@ TestStrict = GenerateBasicMeasurementModel("Strict",
                               "parent_child_mean",
                               "child",
                               4)
-#cat(FormatLavaanString(TestStrong))
+#cat(FormatLavaanString(TestStrong)) #etc.
 ```
 
 # Automated Measurment Invariance Tuning
@@ -869,14 +875,13 @@ FindHighestInterceptDeviation <- function(fit_obj, constrained_fit, freed_interc
     # Join solutions to compare intercepts
     comparison <- current_solution |>
         left_join(
-            constrained_solution |> 
-                select(lhs, constrained_intercept = est.std),
-            by = "lhs"
-        ) |>
-        mutate(
-            deviation = abs(est.std - constrained_intercept)
-        ) |>
-        arrange(-deviation)
+                constrained_solution |> select(lhs, constrained_intercept = est.std),
+                by = "lhs"
+                  ) |>
+                      mutate(
+                          deviation = abs(est.std - constrained_intercept)
+                             ) |>
+                                arrange(-deviation)
     
     if (nrow(comparison) == 0) {
         message("No remaining intercepts to modify.")
@@ -1195,9 +1200,9 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
         strong = if (isTRUE(results$partial_strong)) "partial" else "full",
         strict = "full"  # Strict is either achieved in full or not at all
     )
-    print("DEBUGGING")
-    print(model_partial_status)
-    print(tolower(rownames(results$fit_table)))
+    #print("DEBUGGING")
+    #print(model_partial_status)
+    #print(tolower(rownames(results$fit_table)))
     #results$fit_table$partial_status = model_partial_status 
     results$fit_table$partial_status = model_partial_status[tolower(rownames(results$fit_table))]
     
