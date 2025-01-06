@@ -21,8 +21,12 @@ format:
 #To Do!
 
 #Housekeeping
-
 ```{r}
+CurrentDateString = format(Sys.Date(), "%m_%d_%Y") # for saving files
+```
+##Libraries
+```{r}
+
 options(show.error.locations = TRUE)
 set.seed(42)
 options(max.print = 2000, width = 120, repr.matrix.max.rows = 600, repr.matrix.max.cols = 210)
@@ -31,14 +35,19 @@ library(semTools)
 library(lavaan)
 library(kableExtra)
 library(knitr)
+library(future)
 library(future.apply)
+library(furrr)
 library(ggridges)
 library(patchwork)
 library(ragg)
 library(showtext)
 library(haven)
-library(tidyverse)
+library(knitr)
+library(kableExtra)
 library(psych)
+library(tidyverse)
+
 
 
 availableCores()
@@ -52,9 +61,11 @@ setwd("/Users/evan/Dropbox/Academia/Projects/ParentChildCoDevelopment/CoDevOfTem
 ### Getting the Data
 
 ```{r}
-ZTemperament = read.csv("./Data/ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
-Temperament = read.csv("./Data/ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
-Personality = read.csv("../../MainAnalyses/FinalAnalysisPipeline/Data/ParceledData_ZScoredToBaselineWave_6_26_2024.csv")
+ZTemperament = read.csv("./Data/ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_31_2024.csv")
+Temperament = read.csv("./Data/ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_31_2024.csv")
+
+Personality = read.csv("../../MainAnalyses/FinalAnalysisPipeline/Data/ParcledData_6_26_2024__Wave13__FULL__NOT_CENTERED.csv")
+ZPersonality = read.csv("../../MainAnalyses/FinalAnalysisPipeline/Data/ParceledData_ZScoredToBaselineWave_6_26_2024.csv")
 Temperament |> 
   select(FAMID) |> 
   pull(FAMID) |> 
@@ -64,6 +75,7 @@ Temperament |>
 ```{r}
 ParentPersonality = Personality |> select(!starts_with('c'))
 colnames(Temperament) = str_replace_all(colnames(Temperament), "parcel", "p")
+#colnames(ParentPersonality)
 ```
 
 ```{r}
@@ -340,13 +352,13 @@ FormatLavaanString <- function(model_blocks) {
 ```
 
 ```{r}
-#cat(FormatLavaanString(GenerateBasicMeasurementModel("Strong",
-#                              "EffortfulControl",
-#                              c("W01", "W03", "W05","W07"),
-#                              "EC",
-#                              "momdad",
-#                              "child",
-#                             4)))
+cat(FormatLavaanString(GenerateBasicMeasurementModel("Strong",
+                              "EffortfulControl",
+                              c("W01", "W03", "W05","W07"),
+                              "EC",
+                              "parent_child_mean",
+                              "child",
+                             4)))
 ```
 
 ```{r}
@@ -462,7 +474,8 @@ FitAndExtractIndices <- function(model,
 
 ```{r}
 CompareModels <- function(looser_fit, stricter_fit, cfi_threshold = 0.01) {
-    delta_cfi <-   looser_fit$indices["cfi"] - stricter_fit$indices["cfi"]
+    delta_cfi <-   looser_fit$indices["cfi"] - stricter_fit$indices["cfi"] 
+    #looser / unconstrained version will always fit better than the constrained/stricter version
     
     comparison <- list(
         delta_cfi = delta_cfi,
@@ -865,6 +878,11 @@ FindHighestInterceptDeviation <- function(fit_obj, constrained_fit, freed_interc
         ) |>
         arrange(-deviation)
     
+    if (nrow(comparison) == 0) {
+        message("No remaining intercepts to modify.")
+        return(NULL)
+    }
+    
     # Get highest deviation
     highest_intercept <- head(comparison, 1)
     
@@ -897,17 +915,25 @@ FindHighestInterceptDeviation <- function(fit_obj, constrained_fit, freed_interc
 #### Strong Model Modification
 
 ```{r}
-ModifyStrongModel <- function(model_blocks, intercept_info, person_prefix) {
+ModifyStrongModel <- function(model_blocks, intercept_info, person_prefix, DEBUG=FALSE) {
+    if (is.null(intercept_info)) {
+        stop("No valid intercepts left to modify.")
+    }
     # Get the intercept lines
     intercept_lines <- unlist(strsplit(model_blocks$ParcelInterceptsBlock, "\n"))
-    print("INTERCEPT INFO")
+    print("INTERCEPT INFO::")
     print(intercept_info)
-    print(paste("Freeing intercept for", intercept_info$parcel_name,
-                "\nWave:", intercept_info$wave,
-                "\nParcel:", intercept_info$parcel_num))
+
+    if (is.null(intercept_info$parcel_name) || intercept_info$parcel_name == "") {
+        stop("Error: intercept_info$parcel_name is missing or invalid")
+    }
+    #print(paste("Freeing intercept for", intercept_info$parcel_name,
+    #            "Wave:", intercept_info$wave,
+    #            "Parcel:", intercept_info$parcel_num))
                 #"\nStandardized Estimate:", round(intercept_info$est.std, 3)))
     
     # Find and modify the specific intercept line
+  
     for(i in seq_along(intercept_lines)) {
         if(grepl(intercept_info$parcel_name, intercept_lines[i])) {
             # Remove the intercept constraint
@@ -938,31 +964,20 @@ ModifyStrongModel <- function(model_blocks, intercept_info, person_prefix) {
 TuneWeakToStrong <- function(AdjustedWeakBlocks, StrongBlocks, data, 
                             delta_cfi_threshold = 0.01, 
                             max_iterations = 20, 
-                            person_prefix = "c") {
+                            person_prefix = "c",
+                            DEBUG=FALSE) {
     # First, transfer the adjusted measurement block, and only that block: 
     current_strong_blocks <- TransferWeakToStrong(AdjustedWeakBlocks, StrongBlocks)
-    
     modifications_history <- list()
     iteration <- 1
     
-    while(iteration <= max_iterations) {
-        print(paste("Iteration", iteration))
-        # Convert blocks to strings for lavaan
-        weak_string <- FormatLavaanString(AdjustedWeakBlocks)
-        strong_string <- FormatLavaanString(current_strong_blocks)
-        
-        #print("HELLO")
-        #print(weak_string)
-        weak_obj <- FitAndExtractIndices(weak_string, data, T)
-        strong_obj <- FitAndExtractIndices(strong_string, data,T)
-        
+    while (iteration <= max_iterations) {
+        weak_obj <- FitAndExtractIndices(FormatLavaanString(AdjustedWeakBlocks), data, TRUE)
+        strong_obj <- FitAndExtractIndices(FormatLavaanString(current_strong_blocks), data, TRUE)
         comparison <- CompareModels(weak_obj, strong_obj)
         delta_cfi <- abs(comparison$delta_cfi)
-        print(paste("Current delta CFI:", round(delta_cfi, 4)))
         
-        if(delta_cfi < delta_cfi_threshold) {
-            print("Achieved acceptable fit!")
-            print(paste("Only required", iteration, "iterations"))
+        if (delta_cfi < delta_cfi_threshold) {
             return(list(
                 status = "success",
                 final_blocks = current_strong_blocks,
@@ -972,26 +987,23 @@ TuneWeakToStrong <- function(AdjustedWeakBlocks, StrongBlocks, data,
             ))
         }
         
-        # Find highest intercept and modify model
-        #highest_intercept_info <- FindHighestIntercept(strong_obj, modifications_history)
-        highest_intercept_info = FindHighestInterceptDeviation(weak_obj,strong_obj,modifications_history)
-        current_strong_blocks <- ModifyStrongModel(current_strong_blocks, 
-                                                 highest_intercept_info, 
-                                                 person_prefix)
+        highest_intercept_info <- FindHighestInterceptDeviation(weak_obj, strong_obj, modifications_history)
+        if (is.null(highest_intercept_info)) {
+            message("No more intercepts to modify. Stopping tuning process.")
+            break
+        }
         
-        # Store modification
+        current_strong_blocks <- ModifyStrongModel(current_strong_blocks, highest_intercept_info, person_prefix)
         modifications_history[[iteration]] <- list(
             wave = highest_intercept_info$wave,
             parcel = highest_intercept_info$parcel_num,
             parcel_name = highest_intercept_info$parcel_name,
-            est.std = highest_intercept_info$est.std,
+            est.std = highest_intercept_info$current_intercept_est.std,
             delta_cfi = delta_cfi
         )
-        
         iteration <- iteration + 1
     }
     
-    print("Reached maximum iterations without achieving threshold")
     return(list(
         status = "max_iterations_reached",
         final_blocks = current_strong_blocks,
@@ -1015,30 +1027,34 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
                                   delta_cfi_threshold = 0.01,
                                   max_iterations = 20,
                                   person_prefix = "c") {
+  
+    #initializing the to-be-returned "results" object
     results <- list()
+    results$partial_weak <- FALSE
+    results$partial_strong <- FALSE
     
     # Step 1: Fit all initial models
-    message("Fitting initial Configural Model")
+    message("Fitting initial Models")
     Conf_obj <- FitAndExtractIndices(Configural, data_)
     results$configural <- Conf_obj
     
-    message("Fitting initial Weak Model")
+
     Weak_Obj <- FitAndExtractIndices(Weak, data_)
     results$initial_weak <- Weak_Obj
 
-    message("Fitting initial Strong Model")
+
     Strong_Obj <- FitAndExtractIndices(Strong, data_)
     results$initial_strong <- Strong_Obj
 
-    message("Fitting initial Strict Model")
     Strict_obj <- FitAndExtractIndices(Strict, data_)
     results$initial_strict <- Strict_obj
     
     # Step 1: Compare Configural vs Weak
     message("Step 1: Comparing Configural and Weak")
     ConfigWeakComparison <- CompareModels(Conf_obj, Weak_Obj)
-    delta_cfi_cw <- abs(ConfigWeakComparison$delta_cfi)
+    delta_cfi_cw <- ConfigWeakComparison$delta_cfi
     message(sprintf("Delta CFI (Config vs. Weak): %.4f", delta_cfi_cw))
+    
     
     # If configural vs weak threshold not met, attempt partial weak invariance
     if (delta_cfi_cw >= delta_cfi_threshold) {
@@ -1055,6 +1071,7 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
         if (ResultsFromTuningWeak$status != "success") {
             message("Failed to achieve partial weak invariance")
             results$status <- "failed_at_weak"
+            result$partial_weak =  FALSE
             results$weak_tuning <- ResultsFromTuningWeak
             # Return all results so far
             results$final_models <- list(
@@ -1065,6 +1082,8 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
             )
             return(results)
         }
+        
+        results$partial_weak = TRUE
         
         results$weak_tuning <- ResultsFromTuningWeak
         # Update Weak model to the tuned version
@@ -1080,7 +1099,7 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
     # Re-fit strong in case it was not already re-fit, or if changed above
     Strong_Obj <- FitAndExtractIndices(Strong, data_)
     WeakStrongComparison <- CompareModels(Weak_Obj, Strong_Obj)
-    delta_cfi_ws <- abs(WeakStrongComparison$delta_cfi)
+    delta_cfi_ws <- WeakStrongComparison$delta_cfi
     message(sprintf("Delta CFI (Weak vs. Strong): %.4f", delta_cfi_ws))
     results$weak_strong_comparison <- WeakStrongComparison
     
@@ -1099,6 +1118,7 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
         if (ResultsFromTuningStrong$status != "success") {
             message("Failed to achieve partial strong invariance")
             results$status <- "failed_at_strong"
+            results$partial_strong = FALSE
             results$strong_tuning <- ResultsFromTuningStrong
             results$final_models <- list(
                 configural = Configural,
@@ -1109,6 +1129,7 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
             return(results)
         }
         
+        results$partial_strong = TRUE
         results$strong_tuning <- ResultsFromTuningStrong
         Strong <- ResultsFromTuningStrong$final_blocks
         Strong_Obj <- FitAndExtractIndices(Strong, data_)
@@ -1119,7 +1140,7 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
     # Re-fit strict if needed
     Strict_obj <- FitAndExtractIndices(Strict, data_)
     StrongStrictComparison <- CompareModels(Strong_Obj, Strict_obj)
-    delta_cfi_ss <- abs(StrongStrictComparison$delta_cfi)
+    delta_cfi_ss <- StrongStrictComparison$delta_cfi
     message(sprintf("Delta CFI (Strong vs. Strict): %.4f", delta_cfi_ss))
     results$strong_strict_comparison <- StrongStrictComparison
     
@@ -1132,7 +1153,10 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
         results$status <- "stopped_at_strong"
     }
     
-    # Final models after adjustments
+    ### ----- Now, we package the results for downstream useage -- 
+    
+    
+    # Gather up the final models:
     results$final_models <- list(
         configural = Configural,
         weak = Weak,
@@ -1140,21 +1164,42 @@ MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
         strict = Strict
     )
     
-    results$delta_cfis <- list(
+    #here are the final delta CFIs
+    results$delta_cfis = list(
         config_weak = delta_cfi_cw,
         weak_strong = delta_cfi_ws,
         strong_strict = delta_cfi_ss
     )
     
-   
+    #identify which model got achieved. 
+    ## need to use the same labels as the results$final_models named list for downstream usage / recall
+    results$ModelAchieved <- switch(
+        results$status,
+        strict_achieved = "strict",
+        stopped_at_strong = "strong",
+        failed_at_strong = if (isTRUE(results$partial_strong)) "strong" else "weak",
+        failed_at_weak = if (isTRUE(results$partial_weak)) "weak" else "configural",
+        "configural"  # Default case
+        )
     
-     results$ModelAchieved = if (delta_cfi_cw >= delta_cfi_threshold) "weak" else 
-                      if (delta_cfi_ws >= delta_cfi_threshold) "strong" else 
-                      if (delta_cfi_ss >= delta_cfi_threshold) "strict" else "configural"
+ 
     # Create final comparison table if desired
     # Note: This assumes CreateFinalComparisonTable uses the stored fits correctly.
     # Make sure that CreateFinalComparisonTable references results$initial_weak, etc.
     results$fit_table <- CreateFinalComparisonTable(results, data_)
+    
+    #but we also want to know which if any of models were achieved via partial invariance
+    model_partial_status <- c(
+        configural = "full",  # Configural is always full
+        weak = if (isTRUE(results$partial_weak)) "partial" else "full",
+        strong = if (isTRUE(results$partial_strong)) "partial" else "full",
+        strict = "full"  # Strict is either achieved in full or not at all
+    )
+    print("DEBUGGING")
+    print(model_partial_status)
+    print(tolower(rownames(results$fit_table)))
+    #results$fit_table$partial_status = model_partial_status 
+    results$fit_table$partial_status = model_partial_status[tolower(rownames(results$fit_table))]
     
     return(results)
 }
@@ -1179,7 +1224,7 @@ GetFinalFitMeasures <- function(model_string,data_) {
     
     return(measures)
 }
-   
+
 CreateFinalComparisonTable <- function(mi_results, data_) {
     # Extract final models from the results object
     final_models <- mi_results$final_models
@@ -1198,31 +1243,15 @@ CreateFinalComparisonTable <- function(mi_results, data_) {
         CFI = as.numeric(c(config_fit["cfi"], weak_fit["cfi"], strong_fit["cfi"], strict_fit["cfi"])),
         RMSEA = as.numeric(c(config_fit["rmsea"], weak_fit["rmsea"], strong_fit["rmsea"], strict_fit["rmsea"]))
     )
+    rownames(df) <- df$Model
 
     return(df)
 }
 
-
-#eee = GenerateMIResults(ee[10,]$RatingType,ee[10,]$Construct,
-#                        ModelDirectory,
-#                        Temperament)
-
-
-
-#ii = MeasurementInvariance(
-#     Configural = TestConfigural,
-#     Weak = TestWeak,
-#     Strong = TestStrong,
-#     Strict = TestStrict,
-#     data_ = Temperament
-# )
-#ii$fit_table 
-#CreateFinalComparisonTable(ii$final_models,Temperament)
-#zz
 ```
 
 ```{r}
-c#at(FormatLavaanString(ii$final_models$strong)) 
+#c#at(FormatLavaanString(ii$final_models$strong)) 
 ```
 
 ## Table of Measurement Models
@@ -1289,12 +1318,15 @@ ModelDirectory = ModelDirectory |>
 #zzz = ModelDirectory |> filter(RatingType=='parent_child_mean',
 #                         Construct == 'Fear',
 #                         TypeOfMeasurementModel=='Strict')
+head(ModelDirectory)
 ```
+
+ 
 
 ## Generating ModelStrings
 
 ```{r}
-ModelDirectory = AAA = ModelDirectory |> 
+ModelDirectory =  ModelDirectory |> 
   rowwise() |> 
     mutate(MeasurementModelBlocks = list(GenerateBasicMeasurementModel(TypeOfMeasurementModel,
                                                                  Construct,
@@ -1308,9 +1340,10 @@ ModelDirectory = AAA = ModelDirectory |>
 #AAA
 #cat(FormatLavaanString(AAA$MeasurementModelBlocks[[61]]))
 #head(ModelDirectory,1)$MeasurementModelBlocks[[1]]
-
+2
 ```
 
+## Generate MI RESULTS
 ```{r}
 GenerateMIResults = function(RatingType_, Construct_, ModelDirectory, Data_){
     QuadModel = ModelDirectory |> 
@@ -1336,12 +1369,16 @@ GenerateMIResults = function(RatingType_, Construct_, ModelDirectory, Data_){
     ModelAchieved = Result$ModelAchieved 
     FinalModelToReturn = Result$final_models[[ModelAchieved]]
     DeltaCFIs = Result$delta_cfis
+    PartialWeak = Result$parital_weak
+    PartialStrong = Result$partial_strong
     
    
     return(list(
         ModelAchieved = ModelAchieved,
         FinalModel = FinalModelToReturn,
-        FitTable = Result$fit_table
+        FitTable = Result$fit_table,
+        PartialWeak = PartialWeak,
+        PartialStrong = PartialStrong
     ))
 }
 
@@ -1364,14 +1401,20 @@ zzz = ModelDirectory |> filter(RatingType=='parent_child_mean',
 zz = ModelDirectory |> filter(RatingType=='parent_child_mean',
                          Construct == 'Fear')
 
-GenerateMIResults('parent_child_mean','EffortfulControl',ModelDirectory,Temperament)
-
-
+tt = GenerateMIResults('parent_child_mean','EffortfulControl',ModelDirectory,Temperament)
+str(tt)
+str(eee)
+eee$FitTable
 ```
+## Function to run GenerateMI over all combinations
 
 ```{r}
-# Function to run all combinations
-RunAllCombinations <- function(ModelDirectory) {
+
+RunAllCombinations <- function(ModelDirectory,Data) {
+  
+  #This is slightly sloppy, we go from the model directory to the distinct combos
+  # just to be able to go do the model directory again. However, it works. 
+  
     combinations <- ModelDirectory |> 
         select(RatingType, Construct) |> 
         distinct()
@@ -1383,7 +1426,7 @@ RunAllCombinations <- function(ModelDirectory) {
                 RatingType, 
                 Construct, 
                 ModelDirectory,
-                Temperament
+                Data
             ))
         ) |>
         mutate(
@@ -1394,36 +1437,101 @@ RunAllCombinations <- function(ModelDirectory) {
     
     return(results)
 }
+#ModelDirectory |> 
+#        select(RatingType, Construct) |> 
+#        distinct()
+```
+### Parallelized version?
+```{r}
+# Wrap GenerateMIResults with safely for robust error handling. Not sure if necessary!
 
-GlobalMeasurementInvariance = RunAllCombinations(ModelDirectory)
-save(GlobalMeasurementInvariance,file="TemperamentMITuningAllModels_12_21_2024.RData")
-load("TemperamentMITuningAllModels_12_21_2024.RData")
+#safe_GenerateMIResults <- safely(function(RatingType, Construct, ModelDirectory, Data, Temperament) {
+#  GenerateMIResults(
+#      RatingType,
+#      Construct,
+#      ModelDirectory,
+#      Data,
+#      Temperament
+#  )
+#})
+
+# On second thought, this code should fail loudly and not silently.
+
+RunAllCombinations_parallel <- function(ModelDirectory, Data) {
+  
+  # Identify distinct RatingType/Construct pairs
+  combinations <- ModelDirectory |>
+    select(RatingType, Construct) |>
+    distinct()
+  
+  # Call GenerateMIResults in parallel using future_map2
+  # Each pair (RatingType, Construct) is passed to GenerateMIResults
+  combinations <- combinations |>
+    mutate(
+      MI_Results = future_map2(
+        .x = RatingType,
+        .y = Construct,
+        .f = ~ {
+                    message(sprintf("Processing RatingType: %s, Construct: %s", .x, .y))
+                    GenerateMIResults(
+                        RatingType = .x,
+                        Construct = .y,
+                        ModelDirectory = ModelDirectory,
+                        Data = Data
+                    )
+                }
+      )
+    )
+  
+  # 4) Extract columns from MI_Results into separate columns
+  #    This keeps the final data frame identical in structure to your original
+  combinations <- combinations |>
+    rowwise() |>
+    mutate(
+      ModelAchieved = MI_Results$ModelAchieved,
+      FinalModel    = list(MI_Results$FinalModel),
+      FitTable      = list(MI_Results$FitTable)
+    ) %>%
+    ungroup()
+  
+  return(combinations)
+}
+
+#RunAllCombinations_parallel
 ```
 
-##TESTING
+This would be faster when parallelized. Optional: TBD.
 
+```{r}
+#GlobalMeasurementInvariance = RunAllCombinations(ModelDirectory, Temperament)
+GlobalMeasurementInvariance = RunAllCombinationsInParallel(ModelDirectory, Temperament)
+#rm(GlobalMeasurementInvariance)
+2
+```
 ```{r}
 GlobalMeasurementInvariance
 ```
 
+```{r}
+save(GlobalMeasurementInvariance,file=paste0("TemperamentMITuningAllModels_",
+                                             CurrentDateString,
+                                             ".RData")
+load("TemperamentMITuningAllModels_1_2_2025.RData")
+```
 ## Table of Measurement Models and Fits
 
+
 ```{r}
-library(knitr)
-library(kableExtra)
+
 
 formatted_tables =  GlobalMeasurementInvariance |>
     rowwise() |>
     mutate(
         FitTable = list(MI_Results$FitTable),  # Make sure this is a data frame
-        ModelAchieved = MI_Results$ModelAchieved
+        #ModelAchieved = MI_Results$ModelAchieved
     ) 
 
-#formatted_tables
-```
-
-```{r}
-combined_table = formatted_tables |>
+combined_table = formatted_tables  |>
     mutate(
         FitTable = list(
             FitTable |>
@@ -1439,51 +1547,65 @@ combined_table = formatted_tables |>
     bind_rows()
 
 #combined_table = combined_table |> mutate(RatingType = if)
-combined_table |> filter(is.na(Construct))
+#combined_table |> filter(is.na(Construct))
+combined_table
 ```
 
 ```{r}
 # Identify which rows achieved something
 achieved_rows <- which(combined_table$IsAchieved)
 
-warning("THIS CODE IS NOT YET FINALIZED. Subheadings are OUT OF ORDER")
+#warning("THIS CODE IS NOT YET FINALIZED. Subheadings are OUT OF ORDER")
 
 # Compute indices for pack_rows based on the order in combined_table
-indices <- combined_table |>
-  group_by(RatingType, Construct) |>
-  summarize(n = n(), .groups = "drop") |>
-  mutate(group_name = paste(Construct, sep = " - "))|>
-  # The following `pull` creates a named vector of counts (n) with names (group_name)
+indices <- combined_table %>%
+  group_by(RatingType, Construct) %>%
+  summarize(n = n(), .groups = "drop") %>%
+  mutate(group_name = Construct) %>%
   pull(n, name = group_name)
 
+indices
+# Now reorder it to match the order in combined_table
+desired_order <- combined_table %>%
+  distinct(RatingType, Construct, .keep_all = TRUE) %>%
+  pull(Construct)
+
+# Now reorder it to match the order in combined_table
+desired_order
+indices <- indices[desired_order] 
+indices
+```
+
+```{r}
+#uncomment to double check the stuff below...
 # Now create the table
-combined_table %>%
-  # Remove the IsAchieved and Construct columns (Construct not needed)
-  select(-IsAchieved, -Construct) %>%
-  kable(
-    digits = 3,
-    align = c('c', 'c', 'c', 'c', 'c', 'c', 'c'), # Adjust alignment to match the new number of columns
-    caption = "Model Fit Statistics for Measurement Invariance Testing",
-    booktabs = TRUE
-  ) %>%
-  kable_styling(
-    bootstrap_options = "none",  
-    full_width = FALSE,
-    font_size = 12
-  ) %>%
-  # Bold rows where IsAchieved was TRUE
-  row_spec(achieved_rows, bold = TRUE) %>%
-  # Use pack_rows with the newly created indices
-  pack_rows(index = indices) %>%
-  # Adjust header spans to match the new column structure.
-  # For example, if now you have 1 column of 'Group Info' (RatingType),
-  # 1 column for 'Model', and 4 columns of fit indices, sum them up accordingly.
-  #add_header_above(c("Group Info" = 1, "Model" = 1, "Fit Indices" = 4)) %>%
-  footnote(
-    general = "Note. CFI = Comparative Fit Index; RMSEA = Root Mean Square Error of Approximation; CI = Confidence Interval.",
-    threeparttable = TRUE,
-    general_title = ""
-  )
+#combined_table |>
+#  # Remove the IsAchieved and Construct columns (Construct not needed)
+##  select(-IsAchieved, -Construct) %>%
+#  kable(
+#    digits = 3,
+#    align = c('c', 'c', 'c', 'c', 'c', 'c', 'c'), # Adjust alignment to match the new number of columns
+#    caption = "Model Fit Statistics for Measurement Invariance Testing",
+#    booktabs = TRUE
+#  ) %>%
+#  kable_styling(
+#    bootstrap_options = "none",  
+#    full_width = FALSE,
+#    font_size = 12
+#  ) %>%
+#  # Bold rows where IsAchieved was TRUE
+#  row_spec(achieved_rows, bold = TRUE) %>%
+#  # Use pack_rows with the newly created indices
+#  pack_rows(index = indices) %>%
+#  # Adjust header spans to match the new column structure.
+#  # For example, if now you have 1 column of 'Group Info' (RatingType),
+#  # 1 column for 'Model', and 4 columns of fit indices, sum them up accordingly.
+#  #add_header_above(c("Group Info" = 1, "Model" = 1, "Fit Indices" = 4)) %>%
+#  footnote(
+#    general = "Note. CFI = Comparative Fit Index; RMSEA = Root Mean Square Error of Approximation; CI = Confidence Interval.",
+#    threeparttable = TRUE,
+#    general_title = ""
+#  )
 
 ```
 ```{r}
@@ -1507,8 +1629,8 @@ Combined_table2 = combined_table |>
     .default = Construct  # This catches any values not explicitly matched
   ))
 Combined_table2 
-combined_table
-Combined_table2  |> filter(is.na(Construct))
+#combined_table
+#Combined_table2  |> filter(is.na(Construct))
 ```
 
 ```{r}
@@ -1566,7 +1688,9 @@ CombinedWideOrdered |>  kable(
 ```{r}
 
 GenerateUnivariateGrowthCurve <- function(model_blocks, slope_weights, 
-                                          construct_name, rating_suffix, person_prefix) {
+                                          construct_name, rating_suffix, person_prefix) { 
+    # rating_suffix is now superfluous. As long as the two people in the future bivariate growth curve are distinct... this will work. 
+   # in other words, don't use this code for *intrapersonal*  bivariate growth curves.
 
     block = model_blocks$MeasurementBlock
     if (length( block) == 1) {
@@ -1686,15 +1810,27 @@ cat(UnivariateTempCurves[['MeasurementModel']][[6]]$MeasurementBlock)
 
 ```{r}
 head(Temperament)
-Temperament |> select(contains('age')) |> summarise(across(everything(), mean, na.rm = TRUE))
+MeanAges = Temperament |> select(contains('age')) |> summarise(across(everything(), mean, na.rm = TRUE))
+MeanAges
 ```
-
+### Calculating Slope Weights
 ```{r}
-BaselineSlopeWeights = c(0,1.943, 3.891,5.936)
-Temperament |> select(contains('age')) |> summarise(across(everything(), mean, na.rm = TRUE)) - 13.80186
-CenteredSlopeWeights = c(-2.934,-0.991,0.957,3.002)
-```
+BaselineSlopeWeights  = c(0, 
+                          MeanAges$C03xactage - MeanAges$C01xactage, 
+                          MeanAges$C05xactage - MeanAges$C01xactage,
+                          MeanAges$C07xactage - MeanAges$C01xactage)
+                        
+CenteredMeanAges = Temperament |> 
+                      select(contains('age')) |> summarise(across(everything(), mean, na.rm = TRUE)) - MeanAges$C04xactage
 
+
+CenteredSlopeWeights = c(CenteredMeanAges$C01xactage,
+                         CenteredMeanAges$C03xactage,
+                         CenteredMeanAges$C05xactage,
+                         CenteredMeanAges$C06xactage)
+
+CenteredSlopeWeights = round(CenteredSlopeWeights,5)
+```
 ## Setting up ULGC syntax
 
 ```{r}
@@ -1702,18 +1838,20 @@ UnivariateTempCurves = GlobalMeasurementInvariance |>
   select(RatingType, Construct, FinalModel) |>
   rename(MeasurementModel = FinalModel)
 
-UnivariateTempCurves = UnivariateTempCurves  |> mutate(UnivarGCSyntax =
-                                        list(GenerateUnivariateGrowthCurve(MeasurementModel,
+UnivariateTempCurves = UnivariateTempCurves  |> 
+                                      rowwise() |> 
+                                           mutate(UnivarGCSyntax =  list(GenerateUnivariateGrowthCurve(MeasurementModel,
                                                                     CenteredSlopeWeights,
                                                                     Construct,
-                                                                    RatingType,'Child'))) |> select(-MeasurementModel)
-#FormatLavaanString(UnivariateTempCurves$UnivarGCSyntax[[1]])
-UnivariateTempCurves
+                                                                    RatingType,'Child'))) |> 
+                                                                                    ungroup() |> 
+                                                                                      select(-MeasurementModel)
+UnivariateTempCurves 
 ```
-
 ## Fitting Univars in pararllel
 
 ```{r}
+
 
 UnivariateModelFitObjects <- future_apply(UnivariateTempCurves,
   MARGIN = 1,
@@ -1738,18 +1876,23 @@ UnivariateModelFitObjects <- future_apply(UnivariateTempCurves,
 
 ```{r}
 UnivariateModelFitObjects 
-save(UnivariateModelFitObjects, file = "FittedUnivariateModelsObjects_Temperament_12_21_2024.RData")
+save(UnivariateModelFitObjects,
+     file = paste0("FittedUnivariateModelsObjects_Temperament_",
+                                               CurrentDateString,".RData")
 ```
 
 ### Saving
 
 ```{r}
 
-AllUnivariateStandardizedSolutions <- future_lapply(UnivariateModelFitObjects, FUN = {
-  function(x) standardizedsolution(x)
-}, future.seed = TRUE)
-
-save(AllUnivariateStandardizedSolutions, file = "AllUnivariateModelsStandardizedSolutions_Temperament_12_21_2024.RData")
+AllUnivariateStandardizedSolutions <- future_lapply(UnivariateModelFitObjects,
+                                                    FUN = function(x) {standardizedsolution(x)},
+                                                    future.seed = TRUE)
+AllUnivariateStandardizedSolutions 
+save(AllUnivariateStandardizedSolutions,
+    file = paste0("AllUnivariateModelsStandardizedSolutions_Temperament_",
+                                                        CurrentDateString,
+                                                        ".RData")
 
 UnivariateTempCurves$StandardizedSolution <- AllUnivariateStandardizedSolutions
 ```
@@ -1804,7 +1947,9 @@ UnivariateSlopeInterceptEstimateRows <- future_apply(UnivariateTempCurves,
   FUN = function(row) {
     GetSlopeInterceptCorrelation(row)
   }) |> bind_rows()
-write.csv(UnivariateSlopeInterceptEstimateRows |> arrange(RatingType,est.std),"UnivariateSlopeInterceptCorrelations_Temperament_12_21_2024.csv")
+write.csv(UnivariateSlopeInterceptEstimateRows |> arrange(RatingType,est.std),
+          paste0("UnivariateSlopeInterceptCorrelations_Temperament_",CurrentDateString,".csv")
+          
 UnivariateSlopeInterceptEstimateRows |> arrange(RatingType,est.std)
 UnivariateSlopeInterceptEstimateRows
 ```
@@ -1818,9 +1963,9 @@ UnivariateSlopeInterceptEstimateRows |>
 UnivariateSlopeInterceptEstimateRows |>
   distinct(Construct) |>
   pull()
-UnivariateSlopeInterceptEstimateRows |>
-  slice(1:5) |>
-  select(Construct, RatingType, est.std, pvalue, ci.lower, ci.upper)
+#UnivariateSlopeInterceptEstimateRows |>
+#  slice(1:5) |>
+#  select(Construct, RatingType, est.std, pvalue, ci.lower, ci.upper)
 
 step1 <- UnivariateSlopeInterceptEstimateRows |>
   mutate(RatingType = case_when(
@@ -1899,30 +2044,332 @@ UnivariateSlopeInterceptEstimateRows_wide |>
 ```
 
 
-
-
 # ...
 # PARENT PERSONALITY
-Here we auto generate all MI models and use the same genera procedure as above?
+Here we auto generate all MI models and use the same generative procedure as above?
 ```{r}
-PersonalityTraits = c("Extraversion","Agreeableness","Conscientiousness","Neuroticism","Openness")
-Parents = c("Mom","Dad")
-PersonalityParcels = c("1","2","3")
-
-
-PersonalityModelDirectory = expand_grid(....)
-
+head(Personality)
+head(Temperament)
 #Outline of what comes next:
+#0) #RENAME all parent personality columns: 
+## m05_A3 => mother_W05_A_p3 or mother_W5_A_p3 or m_W5_A_p3
+# Potentially rename the "Rating Type" argument as "columnar prefix" or something similar
 #1) Generate MI models for all personality traits
 #2) Fit all models
 #3) Extract all standardized solutions
 #4) Extract all slope-intercept correlations
 #5) Kable the slope-intercept correlations
+#6) Bivariate Growth Curves
+#7) Level-Level and Slope-Slope tables (by 12.27.2024???)
+## Use non-zscored data for the measurement models. 
+#talk to the data lab about double-checking the code.
+```
+```{r}
+#First rename: m05_A3 => m_W5_A_p3 etc. 
+ParentPersonality = 
+  Personality |> 
+      select(contains("m"),contains("d")) |> 
+          rename_with(
+             ~ str_replace(.,"(m|d)(\\d{2})_([A-Z])(\\d)", "\\1_W\\2_\\3_p\\4")) |>
+                rename_with(~ str_replace(., "^[md]", toupper)) |> 
+                    rename_with(~ str_replace(., "W0(\\d)", "W\\1"))
+                  #1. (m|d) match/capture strings that start with m or d
+                  #2. (\\d{2}) match / capture the next two digits
+                  #3. _ match/capture the underscore
+                  #4. ([A-Z]) match/capture the next capital letter
+                  #5. (\\d) match the next digit
+                  #6. Replace with the first capture group, then W, then the second capture group, then the third capture group, then p, then the fourth capture group.
+                  #7. replace m and d with M and D
+                  #8. Get rid of the zero padding for the wave digits.
+ParentPersonality
+```
+#1) Generate MI models for all personality traits
+
+## Generate Model Srings
+```{r}
+PersonalityTraits = c("Extraversion","Agreeableness","Conscientiousness","Neuroticism","Openness")
+Parents = c("Mom","Dad")
+PersonalityParcels = c("1","2","3")
+NumberOfPersonalityParcels = "3"
+PersonalityModelDirectory = expand_grid(Parents,
+                             PersonalityTraits,
+                             TypeOfMeasurementModel,
+                            NumberOfPersonalityParcels)
+
+# Helper function to generate shortname from ExtraText
+GetFirstLetter <- function(Text) { return(str_extract(Text, "^."))}
+#not using str_sub because that can be read as "substitute" or "substring"
+
+#GetParentalWavesets = function(Parent) {
+FullParentWaves = c("W01", "W03", "W05","W07")
 
 
+#,"W10","W11","W12","W13")#####???????
+ # return(FullParentWaves)}
+  
+  #DadWaves = FullParentWaves[FullParentWaves!="W10"]
+  
+  #if (Parent == 'Mom') {
+  #  return(FullParentWaves)
+  #} else if (Parent == "Dad") {
+  #  return(DadWaves)
+  #}
+  #else {
+  #  return(NA)
+  #}
+#}
+FullParentWaves
+PersonalityModelDirectory = PersonalityModelDirectory |> 
+    mutate(ShortName = sapply(PersonalityTraits, GetFirstLetter),
+           Waves = list(FullParentWaves)) #doesn't work without list()
+```
+
+```{r}
+PersonalityModelDirectory = PersonalityModelDirectory |> 
+  rowwise() |> 
+    mutate(MeasurementModelBlocks = list(GenerateBasicMeasurementModel(TypeOfMeasurementModel,
+                                                                 PersonalityTraits,
+                                                                 Waves,
+                                                                 ShortName,
+                                                                 GetFirstLetter(Parents), #for rating type
+                                                                 Parents,
+                                                                 NumberOfPersonalityParcels))) |> ungroup()
+
+
+#cat(FormatLavaanString(PersonalityModelDirectory$MeasurementModelBlocks[[2]]))
+2
+```
+## Fit Measurement Models
+
+```{r}
+head(PersonalityModelDirectory)
+```
+```{r}
+
+GenerateMIResultsParentPersonality = function(Parent_, Construct_, ModelDirectory, Data_){
+    QuadModel = ModelDirectory |> 
+        filter(RatingType == Parent_,
+               Construct == Construct_)
+    
+    print(QuadModel)
+    Config = QuadModel |> filter(TypeOfMeasurementModel == 'Configural')
+    Weak   = QuadModel |> filter(TypeOfMeasurementModel == 'Weak')
+    Strong = QuadModel |> filter(TypeOfMeasurementModel == 'Strong')
+    Strict = QuadModel |> filter(TypeOfMeasurementModel == 'Strict')
+    
+    Result = MeasurementInvariance(
+        Config$MeasurementModelBlocks[[1]], 
+        Weak$MeasurementModelBlocks[[1]], 
+        Strong$MeasurementModelBlocks[[1]], 
+        Strict$MeasurementModelBlocks[[1]], 
+        Data_,
+        delta_cfi_threshold = 0.01,
+        max_iterations = 20,
+        person_prefix = GetFirstLetter(Parent_)
+    )
+    
+    Status = Result$status
+    FinalModels = Result$final_models
+    ModelAchieved = Result$ModelAchieved 
+    FinalModelToReturn = Result$final_models[[ModelAchieved]]
+    DeltaCFIs = Result$delta_cfis
+    
+   
+    return(list(
+        ModelAchieved = ModelAchieved,
+        FinalModel = FinalModelToReturn,
+        FitTable = Result$fit_table
+    ))
+}
+```
+
+```{r}
+PersonalityModelDirectory  = PersonalityModelDirectory |> rename(Construct = PersonalityTraits)
+PersonalityModelDirectory = PersonalityModelDirectory |> rename(RatingType = Parents)
+#This is a bit of a hack to re-use the previous code. When using this next time, update to make more general.
+PersonalityModelDirectory
+```
+```{r}
+Test = GenerateMIResultsParentPersonality('Dad','Neuroticism',PersonalityModelDirectory,ParentPersonality)
+Test$FitTable
+str(Test)
+PersonalityModelDirectory
 ```
 
 
-TODO: a) Run every model through MI tuning b) code to fit the Univar LGCS c) TABLE THOSE Intercept-Slope Covariance Stats d) Run same auto-MI thing over the personality variables? Or just use the ones from the last study?
+```{r}
 
-THEN: Use code from previous: braid into bivariate models Fit etc.
+RunAllCombinations2 <- function(ModelDirectory, Data) {
+    combinations <- ModelDirectory |> 
+        select(RatingType, Construct) |> 
+        distinct()
+    
+    results <- combinations |> 
+        rowwise() |> 
+        mutate(
+            MI_Results = list({
+                message(sprintf("Processing RatingType: %s, Construct: %s", RatingType, Construct))
+                GenerateMIResultsParentPersonality (RatingType, Construct, ModelDirectory, Data)
+            })
+        ) |> 
+        mutate(
+            ModelAchieved = MI_Results$ModelAchieved,
+            FinalModel = list(MI_Results$FinalModel),
+            FitTable = list(MI_Results$FitTable)
+        )
+    
+    return(results)
+}
+
+PersonalityModelDirectory |> 
+        select(RatingType, Construct) |> 
+        distinct()
+
+ParentMeasurementInvariance = RunAllCombinations2(PersonalityModelDirectory,ParentPersonality)
+```
+
+```{r}
+ParentMeasurementInvariance
+```
+```{r}
+formatted_tables_parent =  ParentMeasurementInvariance |>
+    rowwise() |>
+    mutate(
+        FitTable = list(MI_Results$FitTable),  
+        # Make sure this is a data frame
+        #ModelAchieved = MI_Results$ModelAchieved
+    ) 
+
+combined_table_parent = formatted_tables_parent |>
+    mutate(
+        FitTable = list(
+            FitTable |>
+            mutate(
+                RatingType = RatingType,
+                Construct = Construct,
+                IsAchieved = (tolower(Model) == tolower(ModelAchieved)),
+                .before = 1
+            )
+        )
+    ) |>
+    pull(FitTable) |>
+    bind_rows()
+combined_table_parent 
+```
+##<<Kable Parent MI Results>>>
+
+```{r} 
+
+ParentUnivariateTempCurves = ParentMeasurementInvariance |> 
+  select(RatingType, Construct, FinalModel) |>
+  rename(MeasurementModel = FinalModel)
+
+```
+
+```{r}
+
+ParentUnivariateTempCurves = ParentUnivariateTempCurves  |> 
+                                      rowwise() |> 
+                                           mutate(UnivarGCSyntax =  list(GenerateUnivariateGrowthCurve(MeasurementModel,
+                                                                    CenteredSlopeWeights,
+                                                                    Construct,
+                                                                    RatingType,<<<<'Child'>>>>>>))) |> 
+                                                                                    ungroup() |> 
+                                                                                      select(-MeasurementModel)
+```
+
+```{r}
+
+ParentUnivariateModelFitObjects <- future_apply(ParentUnivariateTempCurves,
+  MARGIN = 1,
+  FUN = function(x) {
+    ModelString = FormatLavaanString(x[["UnivarGCSyntax"]])
+    #print(ModelString)
+    lavaan(
+      model = ModelString, # lavaan and not growth()
+      data = ZPersonality,
+      missing = "fiml",
+      parallel = "multicore",
+      estimator = "MLR",
+      control = list(
+      iter.max = 300,
+      em.h1.iter.max = 500
+      )
+    ) # default
+  },
+  future.seed=TRUE)
+```
+
+```{r}
+#  BivariateModelDirectoryTable:
+#  LHSPerson,LHSRatingType,LHSConstruct,LHS_UNivarModelString,RHSPerson,RHSConstruct,RHS_UnivarModelString,
+#  Add: => BivariateModelString, Bivariate Model Fit Obj
+#  Save
+#  30 Child * 10 Parent ==> 300 models
+```
+
+```{r}
+#MakeBivariateModel(Model1_String,Model2_String)
+
+
+ CombinedModelString <- paste(LHS_STRING, RHS_STRING, sep = "\n")
+
+        ### now need to add the bivariate bits
+        Line1 <- "###Bivariate Bits:"
+        Line2 <- paste(paste0(Dyad1, LHSDomain, "Intercept"), "~~", paste0(Dyad2, RHSDomain, "Intercept"), sep = " ")
+        Line3 <- paste(paste0(Dyad1, LHSDomain, "Slope"), "~~", paste0(Dyad2, RHSDomain, "Slope"), sep = " ")
+        Line4 <- paste(paste0(Dyad1, LHSDomain, "Intercept"), "~~", paste0(Dyad2, RHSDomain, "Slope"), sep = " ")
+        Line5 <- paste(paste0(Dyad2, RHSDomain, "Intercept"), "~~", paste0(Dyad1, LHSDomain, "Slope"), sep = " ")
+
+
+
+        BivariateLines <- paste(Line1, Line2, Line3, Line4, Line5, sep = "\n")
+        # cat(BivariateLines)
+        # cat('\n')
+
+        WholeModel <- paste(CombinedModelString, BivariateLines, sep = "\n")
+
+        row_df <- data.frame(Dyad1, Dyad2, LGCType, TrajectoryType, LHSDomain, RHSDomain, WholeModel)
+        BivariateRows <- append(BivariateRows, list(row_df))
+```
+
+#@@@@@@@@
+#To Do:
+- Set OutputDateFlag!
+- Re-run this whole file. Adjust dates of Outputs. DONE.
+- Generate all parent MI Models. DONE. 
+
+- Fit and Kable all Parent MI Models <= NOT YET DONE (10-30 minutes)
+- Extract all standardized solutions, all slope-intercept correlations, and kable. Save all relevant outputs.
+
+Jan 3: code for bi-variate growth curve generation:
+- Generate all Bivariate Growth Curves
+- Fit all Bivariate Growth Curves
+```{r}
+Is this as simple as: 
+expand.grid(TemperamentUnivariateGCs,PersonalityUnivariateGCs)
+and then having a function that takes each row => row[[1]] + '\\n' + row[[2]] + <Bivariate Additions>
+need ids for each model...
+```
+
+```{r}
+
+
+
+```
+```{r}
+ModelDirectory
+3 by 10 Child Temperament Models crossed with 2 by five Parent Personality Models
+```
+
+
+2) Fit all models
+#3) Extract all standardized solutions
+#4) Extract all slope-intercept correlations
+#5) Kable the slope-intercept correlations
+#6) Bivariate Growth Curves
+#7) Level-Level and Slope-Slope tables (by 12.27.2024???)....
+
+TO Do: Rerun this whole file. 
+
+

@@ -47,14 +47,15 @@ nbrOfWorkers()
 #Getting the Data
 
 ```{r}
+setwd("/Users/evan/Dropbox/Academia/Projects/ParentChildCoDevelopment/CoDevOfTemperament/Analyses_CodeAndData")
 df = haven::read_sav("./Data/Evan Temperament and Big Five Codevelopment (11-23-24).sav")
 ```
 
 ```{r}
-colnames(df)
+
 EATQC = df |> select(contains("eat"))
 colnames(EATQC) = tolower(colnames(EATQC)) #fixes some of the mother and child columns in Wave 3 whose names have upper-cased letters
-EATQC$FAMID = df$FAMID
+colnames(EATQC)
 #colnames(EATQC)
 ```
 
@@ -63,8 +64,12 @@ EATQC$FAMID = df$FAMID
 ```{r}
 EATQC_UL = unlist(EATQC)
 summary(EATQC_UL) #Data has already been cleaned for NAs
+
 ```
 
+```{r}
+EATQC$FAMID = df$FAMID
+```
 # Item Reversals
 
 ## Item descriptives
@@ -75,7 +80,6 @@ head(EATQCb)
 psych::describe(subset(EATQCb,))
 psych::describe(subset(EATQCb,)) |> arrange(sd)
 #c07eatq58 may not be working properly, min =1, max = 3, mean = 1.11, sd = .34, median =1
-d07eatc13
 ```
 
 ```{r}
@@ -94,7 +98,7 @@ Positive Emotionality \### Surgency (age 10) - 3, 19R, 28R, 42, 48, 52 Surgency 
 
 ```{r}
 #These items need to be reverse-scored: 
-# 2, 7, 10, 18, 19, 26, 28, 34, 38, 49, 61, 68 (ages 12-16)
+# 2, 7, 10, 18, 19, 26, 28, 34, 38, 49, 53, 61, 68 (ages 12-16)
 # these need to be reversed for each person, at each wave of available data
 
 #Basic Strategy: instead of a quadruply nested set of for-loops, we will generate the cartesian product of the relevant sets to get all possible combinations and edit from there. 
@@ -117,7 +121,7 @@ combinations <- expand.grid( #this will falsely include dad data from waves wher
   stringsAsFactors = FALSE
 )
 
-## now we have a three column dataframe that's the cartesian product of the three sets above.
+## now we have a three column dataframe that is the cartesian product of the three sets above.
 
 # Determine the suffix and construct variable names
 combinations <- combinations |>
@@ -132,15 +136,17 @@ combinations
 
 ```{r}
 # Handle the special case: exclude the last item for children in wave '01'.
+
 # We filter out the rows that match the C / 01 / 68 condition!
 
-items_to_exclude <- items[length(items)]  # Last item '68'
-
+#items_to_exclude <- items[length(items)]  # Last item '68', for all three. Per lawson script line ~192
 combinations <- combinations |>
-  filter(!(person == 'c' & wave == '01' & item == items_to_exclude))
+  filter(!(person == 'c' & wave == '01' & item == '68')) |>
+  filter(!(person == 'd' & wave == '01' & item == '68')) |>
+  filter(!(person == 'm' & wave == '01' & item == '68'))
 
 # Keep only existing variables(filters out the aforementioned dad things, etc. )
-existing_vars <- names(EATQC )
+existing_vars <- names(EATQC)
 combinations <- combinations |>
   filter(old_var %in% existing_vars)
 
@@ -250,14 +256,6 @@ compute_descriptive_stats <- function(df, personroles, waves, EC_Items, NumberOf
 }
 
 combined_results <- compute_descriptive_stats(EATQC, personroles, waves, EC_Items,3)
-
-
-combined_results
-c01eatq49r
- d05eatc18r 
- m07eatc18r
- d07eatc18r 
-?omega
 combined_results |> filter(item %in% c("c01eatq49r","d05eatc18r","m07eatc18r","d07eatc18r"))
 ```
 
@@ -427,11 +425,18 @@ compute_row_means <- function(wave, parcel) {
   )
 }
 
-test = compute_row_means("01",'EC_parcel1')
 ```
 
+
 ```{r}
-test |> filter(FAMID==5012)
+compute_row_means("01",'EC_parcel1') |> filter(FAMID==5012) #2.875, 3,   2.75 
+#dat |> filter(famid==5012) |> select(ec01_cmpar1) =>       2.875
+compute_row_means("07",'EC_parcel2') |> filter(FAMID==5012) #3.125,	2.5, 3.75 
+#dat |> filter(famid==5012) |> select(ec07_cmpar2) =>       3.125
+compute_row_means("05",'EC_parcel3') |> filter(FAMID==5014) #2.75	2.25	3.25
+#dat |> filter(famid==5014) |> select(ec05_cmpar3) =>      2.75	
+compute_row_means("05",'EC_parcel3') |> filter(FAMID==5276) #3.375	3.5	3.25
+#dat |> filter(famid==5276) |> select(ec05_cmpar3) =>    3.375
 ```
 
 ```{r}
@@ -445,22 +450,18 @@ Result <- pmap_dfr(
 Result
 ```
 
-```{r}
-#spot checking on of the mom-dad NAns
-df |> filter(FAMID==5057) |> select('m01eatc01',
-                                    'm01eatc07',
-                                    'm01eatc59',
-                                    'm01eatc14')
-
-#works as expected
-```
 
 ```{r}
 Result |> filter(FAMID==5057,
-                 wave=="01",
-                 parcel == "EC_parcel1")
+                 wave=="07",
+                 parcel == "EC_parcel2")
+dat |> filter(famid==5057) |> select(ec07_cmpar2) 
+#Nan in both
 
-Result
+Result |> filter(FAMID==5012,
+                 wave=="05",
+                 parcel == "EC_parcel3")
+dat |> filter(famid==5012) |> select(ec03_cmpar3) #2.375
 ```
 
 ## Formatting and Writing to CSV
@@ -487,7 +488,7 @@ head(Results)
 head(Results)
 head(df)
 FinalBaseDataFrame = df|> select(1:11) |>left_join(Results, by = "FAMID") 
-write.csv(FinalBaseDataFrame,"ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
+write.csv(FinalBaseDataFrame,"ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_31_2024.csv")
 ```
 
 ## Z-Scoring to baseline wave
@@ -508,7 +509,7 @@ Results_long = Results |>
 ```
 
 ```{r}
-#this step is sorta superflouous but good practice. because of the compositing, every thing's baseline wave is wave 1
+#this step is sorta superflouous but good practice. because of the compositing, everything's baseline wave is wave 1
 # Step 2: Identify the earliest available wave for each FAMID, prefix, and postfix
 # This is the baseline wave (not necessarily W1, could be W5 if W1 and W3 are missing)
 baseline_info <- Results_long  |> 
@@ -554,6 +555,6 @@ Results_wide_z
 ```{r}
 FinalZscoredDataFrame = df|> select(1:11) |>left_join(Results_wide_z, by = "FAMID")
 write.csv(FinalZscoredDataFrame,
-          "ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_11_2024.csv")
+          "ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_31_2024.csv")
 getwd()
 ```

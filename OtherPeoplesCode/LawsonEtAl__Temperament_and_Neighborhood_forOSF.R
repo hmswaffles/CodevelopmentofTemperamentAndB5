@@ -22,9 +22,12 @@ options(scipen=999)
 
 # read in data file
 dat = read.csv("Neighborhood_Temperament_6.14.23.csv")
+dat = haven::read_sav("~/Dropbox/Academia/Projects/ParentChildCoDevelopment/CoDevOfTemperament/Analyses_CodeAndData/Data/Evan Temperament and Big Five Codevelopment (11-23-24).sav")
 
 # make all names in data file lowercase
 names(dat) <- tolower(names(dat))
+
+
 names(dat)
 head(dat)
 dim(dat)
@@ -70,6 +73,9 @@ psych::describe(subset(dat, select=c01eatq01:m07eatc72))
 ### Reverse-score items
 # These items need to be reverse-scored: 
 # 2, 7, 10, 18, 19, 26, 28, 34, 38, 49, 61, 68 (ages 12-16)
+
+#****EW Edit: and #53?
+#*
 
 ### Reverse score child items
 
@@ -3768,12 +3774,20 @@ cor.test(dat$aff_allwaves,dat$proximity_family_allwaves, use = "complete.obs")
 
 dat$ec01_cmpar1 <- rowMeans(dat[c("c01eatq07r", "c01eatq01",  "c01eatq59",  "c01eatq14",
                                   "m01eatc07r", "m01eatc01",  "m01eatc59",  "m01eatc14")], na.rm=TRUE)
+
+
 dat$ec01_cmpar2 <- rowMeans(dat[c("c01eatq30",  "c01eatq49r", "c01eatq10r", "c01eatq26r",
                                   "m01eatc30",  "m01eatc49r", "m01eatc10r", "m01eatc26r")], na.rm=TRUE)
+
+
 dat$ec01_cmpar3 <- rowMeans(dat[c("c01eatq18r", "c01eatq38r", "c01eatq41",  "c01eatq43",
                                   "m01eatc18r", "m01eatc38r", "m01eatc41",  "m01eatc43")], na.rm=TRUE)
+
+
 dat$ec01_cmpar4 <- rowMeans(dat[c("c01eatq39",  "c01eatq34r", "c01eatq61r", "c01eatq63",
                                   "m01eatc39",  "m01eatc34r", "m01eatc61r", "m01eatc63")], na.rm=TRUE)
+
+
 
 dat$ec03_cmpar1 <- rowMeans(dat[c("c03eatq07r", "c03eatq01",  "c03eatq59",  "c03eatq14",
                                   "m03eatc07r", "m03eatc01",  "m03eatc59",  "m03eatc14")], na.rm=TRUE)
@@ -4108,6 +4122,7 @@ dat$aff07_cmpar3 <- rowMeans(dat[c("c07eatq31", "m07eatc31")], na.rm=TRUE)
 
 # Effortful control
 
+#cm stands for child-mother
 ec_cm_linear <- '
              # Define factors
              cm01ec_lat =~ 1*ec01_cmpar1 + lambda2*ec01_cmpar2 + lambda3*ec01_cmpar3 + lambda4*ec01_cmpar4
@@ -4216,7 +4231,17 @@ ec_cm_linear <- '
 
 fit_linear_ec <- sem(ec_cm_linear, data=dat, missing = "ml")
 summary(fit_linear_ec, fit.measures=T, standardized = TRUE)
+# -0.295
+####### ********
+alt_fit_linear_ec_EAW = sem(ec_cm_linear, data=dat, missing = "fiml", estimator = "MLR")
+standardizedsolution(alt_fit_linear_ec_EAW) |> filter(op == "~~")
+# -.295 Standardizd Slope Intercept correlation
 
+alt_fit_linear_ec_EAW2 = lavaan(ec_cm_linear, data=dat, missing = "fiml",parallel = "multicore", estimator = "MLR")
+standardizedsolution(alt_fit_linear_ec_EAW2) |> filter(op == "~~")
+#-.295
+colnames(dat)
+####### ************
 ### Negative Emotionality
 
 nebeh_cm_latentbasis <- '
