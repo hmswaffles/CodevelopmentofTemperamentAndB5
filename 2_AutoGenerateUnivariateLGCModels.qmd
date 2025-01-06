@@ -25,6 +25,7 @@ Part 2: code to "auto-tune"
 
 #Housekeeping
 ```{r}
+message("May I suggest turning on 'use rainbow parentheses' in Tools/Global Options/Code/Display?")
 CurrentDateString = format(Sys.Date(), "%m_%d_%Y") # for saving files
 ```
 ##Libraries
@@ -64,6 +65,7 @@ setwd("/Users/evan/Dropbox/Academia/Projects/ParentChildCoDevelopment/CoDevOfTem
 ### Getting the Data
 
 ```{r}
+warning("Make Sure Dates are Correct")
 ZTemperament = read.csv("./Data/ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_31_2024.csv")
 Temperament = read.csv("./Data/ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_31_2024.csv")
 
@@ -1462,7 +1464,7 @@ RunAllCombinations <- function(ModelDirectory,Data) {
 
 # On second thought, this code should fail loudly and not silently.
 
-RunAllCombinations_parallel <- function(ModelDirectory, Data) {
+RunAllCombinationsInParallel <- function(ModelDirectory, Data) {
   
   # Identify distinct RatingType/Construct pairs
   combinations <- ModelDirectory |>
@@ -1484,8 +1486,8 @@ RunAllCombinations_parallel <- function(ModelDirectory, Data) {
                         ModelDirectory = ModelDirectory,
                         Data = Data
                     )
-                }
-      )
+                },
+         future.seed = TRUE)
     )
   
   # 4) Extract columns from MI_Results into separate columns
@@ -1511,7 +1513,8 @@ This would be faster when parallelized. Optional: TBD.
 #GlobalMeasurementInvariance = RunAllCombinations(ModelDirectory, Temperament)
 GlobalMeasurementInvariance = RunAllCombinationsInParallel(ModelDirectory, Temperament)
 #rm(GlobalMeasurementInvariance)
-2
+head(GlobalMeasurementInvariance)
+GlobalMeasurementInvariance |> slice(1) |> pull(FitTable)
 ```
 ```{r}
 GlobalMeasurementInvariance
@@ -1520,15 +1523,14 @@ GlobalMeasurementInvariance
 ```{r}
 save(GlobalMeasurementInvariance,file=paste0("TemperamentMITuningAllModels_",
                                              CurrentDateString,
-                                             ".RData")
-load("TemperamentMITuningAllModels_1_2_2025.RData")
+                                             ".RData"))
+     
+#load("TemperamentMITuningAllModels_<INSERT CORRECT DATE HERE >.RData") 
 ```
+
 ## Table of Measurement Models and Fits
 
-
 ```{r}
-
-
 formatted_tables =  GlobalMeasurementInvariance |>
     rowwise() |>
     mutate(
@@ -1613,6 +1615,7 @@ indices
 #  )
 
 ```
+
 ```{r}
 Combined_table2 = combined_table |> 
   mutate(RatingType = case_when(
@@ -1634,11 +1637,6 @@ Combined_table2 = combined_table |>
     .default = Construct  # This catches any values not explicitly matched
   ))
 Combined_table2 
-#combined_table
-#Combined_table2  |> filter(is.na(Construct))
-```
-
-```{r}
 CombinedWide = Combined_table2  |>
   pivot_wider(
     id_cols = c(Construct, Model),
@@ -1688,7 +1686,7 @@ CombinedWideOrdered |>  kable(
 # ....
 
 
-# UNIVARIATE GROWTH CURVES
+# UNIVARIATE GROWTH CURVES TEMPERAMENT
 
 ```{r}
 
@@ -1759,16 +1757,16 @@ GenerateUnivariateGrowthCurve <- function(model_blocks, slope_weights,
 ```
 
 ```{r}
-test
-ttest = GenerateUnivariateGrowthCurve(test[[1]],c(1,2,3,4),
+#test
+#ttest = GenerateUnivariateGrowthCurve(test[[1]],c(1,2,3,4),
                               "EffortfulControl",
                               "parent_child_mean",
                               "Child")
 
 #cat(FormatLavaanString(ttest))
 
-length(gsub(" =~.*", "", UnivariateTempCurves[['MeasurementModel']][[6]]$MeasurementBlock))
-cat(UnivariateTempCurves[['MeasurementModel']][[6]]$MeasurementBlock)
+#length(gsub(" =~.*", "", UnivariateTempCurves[['MeasurementModel']][[6]]$MeasurementBlock))
+#cat(UnivariateTempCurves[['MeasurementModel']][[6]]$MeasurementBlock)
 
 ```
 
@@ -1856,8 +1854,6 @@ UnivariateTempCurves
 ## Fitting Univars in pararllel
 
 ```{r}
-
-
 UnivariateModelFitObjects <- future_apply(UnivariateTempCurves,
   MARGIN = 1,
   FUN = function(x) {
@@ -1876,19 +1872,21 @@ UnivariateModelFitObjects <- future_apply(UnivariateTempCurves,
     ) # default
   },
   future.seed=TRUE)
-
+#summary(UnivariateModelFitObjects[[1]])
 ```
 
 ```{r}
 UnivariateModelFitObjects 
 save(UnivariateModelFitObjects,
      file = paste0("FittedUnivariateModelsObjects_Temperament_",
-                                               CurrentDateString,".RData")
+                                               CurrentDateString,".RData"))
+1 #these numbers are used to clear any output below from testing code I have since deleted
 ```
 
 ### Saving
 
 ```{r}
+
 
 AllUnivariateStandardizedSolutions <- future_lapply(UnivariateModelFitObjects,
                                                     FUN = function(x) {standardizedsolution(x)},
@@ -1897,7 +1895,7 @@ AllUnivariateStandardizedSolutions
 save(AllUnivariateStandardizedSolutions,
     file = paste0("AllUnivariateModelsStandardizedSolutions_Temperament_",
                                                         CurrentDateString,
-                                                        ".RData")
+                                                        ".RData"))
 
 UnivariateTempCurves$StandardizedSolution <- AllUnivariateStandardizedSolutions
 ```
@@ -1906,6 +1904,8 @@ UnivariateTempCurves$StandardizedSolution <- AllUnivariateStandardizedSolutions
 ```{r}
 UnivariateTempCurves[['StandardizedSolution']][[1]]
 ```
+### Slope-Intercept Correlations
+
 ```{r}
 GetSlopeInterceptCorrelation <- function(row) {
   # First, we record some values from the row in question
@@ -1952,8 +1952,9 @@ UnivariateSlopeInterceptEstimateRows <- future_apply(UnivariateTempCurves,
   FUN = function(row) {
     GetSlopeInterceptCorrelation(row)
   }) |> bind_rows()
+
 write.csv(UnivariateSlopeInterceptEstimateRows |> arrange(RatingType,est.std),
-          paste0("UnivariateSlopeInterceptCorrelations_Temperament_",CurrentDateString,".csv")
+          paste0("UnivariateSlopeInterceptCorrelations_Temperament_",CurrentDateString,".csv"))
           
 UnivariateSlopeInterceptEstimateRows |> arrange(RatingType,est.std)
 UnivariateSlopeInterceptEstimateRows
@@ -1961,25 +1962,14 @@ UnivariateSlopeInterceptEstimateRows
 ## Kabling
 
 ```{r}
-UnivariateSlopeInterceptEstimateRows |>
-  distinct(RatingType) |>
-  pull()
+# First, we rename some values in RatingType
 
-UnivariateSlopeInterceptEstimateRows |>
-  distinct(Construct) |>
-  pull()
-#UnivariateSlopeInterceptEstimateRows |>
-#  slice(1:5) |>
-#  select(Construct, RatingType, est.std, pvalue, ci.lower, ci.upper)
-
-step1 <- UnivariateSlopeInterceptEstimateRows |>
+RenamedTable <- UnivariateSlopeInterceptEstimateRows |>
   mutate(RatingType = case_when(
     RatingType == 'ParentChildComposite' ~ 'Parent-Child Composite',
     RatingType == 'ChildOnly' ~ 'Child Self Rating',
     RatingType == 'MomDadComposite' ~ 'Parental Observer Rating'
-  ))
-step1 
-step2 <- step1 |>
+  ))  |>
   mutate(Construct = case_when(
     Construct == 'EffortfulControl' ~ 'Effortful Control',
     Construct == 'Activation' ~ 'Activation Control',
@@ -1993,8 +1983,8 @@ step2 <- step1 |>
     Construct == 'Affiliation' ~ 'Affiliation',
     .default = Construct
   ))
-
-UnivariateSlopeInterceptEstimateRows_wide = step2 |>
+RenamedTable
+UnivariateSlopeInterceptEstimateRows_wide = RenamedTable  |>
   pivot_wider(
     id_cols = Construct,
     names_from = RatingType,
@@ -2002,6 +1992,8 @@ UnivariateSlopeInterceptEstimateRows_wide = step2 |>
     names_sep = "_"
   )
 colnames(UnivariateSlopeInterceptEstimateRows_wide)
+
+
 ```
 
 ```{r}
@@ -2046,18 +2038,25 @@ UnivariateSlopeInterceptEstimateRows_wide |>
     general_title = "",
     threeparttable = TRUE
   )
+#β Values for the first row of this table (Effortful Control):
+#Effortful Control	0.100, 0.387, -0.054	0.456	-0.195	0.087
+
+
+# note that these are not intercepts at baseline, but intercepts at the midpoint.
+#need to add the bolding!
 ```
 
 
 # ...
 # PARENT PERSONALITY
-Here we auto generate all MI models and use the same generative procedure as above?
+Here we auto generate all MI models and use the same procedure as above
 ```{r}
 head(Personality)
 head(Temperament)
 #Outline of what comes next:
 #0) #RENAME all parent personality columns: 
 ## m05_A3 => mother_W05_A_p3 or mother_W5_A_p3 or m_W5_A_p3
+
 # Potentially rename the "Rating Type" argument as "columnar prefix" or something similar
 #1) Generate MI models for all personality traits
 #2) Fit all models
@@ -2065,10 +2064,12 @@ head(Temperament)
 #4) Extract all slope-intercept correlations
 #5) Kable the slope-intercept correlations
 #6) Bivariate Growth Curves
-#7) Level-Level and Slope-Slope tables (by 12.27.2024???)
+#7) Level-Level and Slope-Slope tables
 ## Use non-zscored data for the measurement models. 
-#talk to the data lab about double-checking the code.
+
+#Also: talk to somone about double-checking the code.
 ```
+
 ```{r}
 #First rename: m05_A3 => m_W5_A_p3 etc. 
 ParentPersonality = 
@@ -2087,6 +2088,15 @@ ParentPersonality =
                   #7. replace m and d with M and D
                   #8. Get rid of the zero padding for the wave digits.
 ParentPersonality
+
+ZParentPersonality = 
+  ZPersonality |> 
+      select(contains("m"),contains("d")) |> 
+          rename_with(
+             ~ str_replace(.,"(m|d)(\\d{2})_([A-Z])(\\d)", "\\1_W\\2_\\3_p\\4")) |>
+                rename_with(~ str_replace(., "^[md]", toupper)) |> 
+                    rename_with(~ str_replace(., "W0(\\d)", "W\\1"))
+
 ```
 #1) Generate MI models for all personality traits
 
@@ -2109,6 +2119,7 @@ GetFirstLetter <- function(Text) { return(str_extract(Text, "^."))}
 FullParentWaves = c("W01", "W03", "W05","W07")
 
 
+#this code below can be used to do the full trajectories... but we only need the first four waves for this project.
 #,"W10","W11","W12","W13")#####???????
  # return(FullParentWaves)}
   
@@ -2150,6 +2161,7 @@ PersonalityModelDirectory = PersonalityModelDirectory |>
 head(PersonalityModelDirectory)
 ```
 ```{r}
+#This is a bit of a hack to re-use the previous code. When using this next time, update the function to make more general.
 
 GenerateMIResultsParentPersonality = function(Parent_, Construct_, ModelDirectory, Data_){
     QuadModel = ModelDirectory |> 
@@ -2191,14 +2203,15 @@ GenerateMIResultsParentPersonality = function(Parent_, Construct_, ModelDirector
 ```{r}
 PersonalityModelDirectory  = PersonalityModelDirectory |> rename(Construct = PersonalityTraits)
 PersonalityModelDirectory = PersonalityModelDirectory |> rename(RatingType = Parents)
-#This is a bit of a hack to re-use the previous code. When using this next time, update to make more general.
+
 PersonalityModelDirectory
 ```
+
 ```{r}
 Test = GenerateMIResultsParentPersonality('Dad','Neuroticism',PersonalityModelDirectory,ParentPersonality)
 Test$FitTable
-str(Test)
-PersonalityModelDirectory
+#str(Test)
+#PersonalityModelDirectory
 ```
 
 
@@ -2209,33 +2222,48 @@ RunAllCombinations2 <- function(ModelDirectory, Data) {
         select(RatingType, Construct) |> 
         distinct()
     
-    results <- combinations |> 
-        rowwise() |> 
-        mutate(
-            MI_Results = list({
-                message(sprintf("Processing RatingType: %s, Construct: %s", RatingType, Construct))
-                GenerateMIResultsParentPersonality (RatingType, Construct, ModelDirectory, Data)
-            })
-        ) |> 
-        mutate(
-            ModelAchieved = MI_Results$ModelAchieved,
-            FinalModel = list(MI_Results$FinalModel),
-            FitTable = list(MI_Results$FitTable)
-        )
+    #results <- combinations |> 
+    #    rowwise() |> 
+    #    mutate(
+    #        MI_Results = list({
+    #            message(sprintf("Processing RatingType: %s, Construct: %s", RatingType, Construct))
+    #            GenerateMIResultsParentPersonality (RatingType, Construct, ModelDirectory, Data)
+    #        })
+    #    ) |> 
+    #    mutate(
+    #        ModelAchieved = MI_Results$ModelAchieved,
+    #        FinalModel = list(MI_Results$FinalModel),
+    #        FitTable = list(MI_Results$FitTable)
+    #   )
+    
+  #parallel version: 
+  results <- combinations |>
+    mutate(
+      MI_Results = future_map2(
+        .x = RatingType,
+        .y = Construct,
+        .f = ~ {
+          message(sprintf("Processing RatingType: %s, Construct: %s", .x, .y))
+          GenerateMIResultsParentPersonality(.x, .y, ModelDirectory, Data)
+        },
+        future.seed=TRUE
+      )
+    ) |>
+    mutate(
+      # Extract fields from the returned list
+      ModelAchieved = map_chr(MI_Results, "ModelAchieved"),
+      FinalModel    = map(MI_Results, "FinalModel"),
+      FitTable      = map(MI_Results, "FitTable")
+    )
     
     return(results)
 }
 
-PersonalityModelDirectory |> 
-        select(RatingType, Construct) |> 
-        distinct()
-
 ParentMeasurementInvariance = RunAllCombinations2(PersonalityModelDirectory,ParentPersonality)
+2
 ```
 
-```{r}
-ParentMeasurementInvariance
-```
+
 ```{r}
 formatted_tables_parent =  ParentMeasurementInvariance |>
     rowwise() |>
@@ -2262,13 +2290,78 @@ combined_table_parent = formatted_tables_parent |>
 combined_table_parent 
 ```
 ##<<Kable Parent MI Results>>>
+```{r}
 
+# Identify which rows achieved something
+achieved_rows_parent <- which(combined_table_parent$IsAchieved)
+
+# Compute indices for pack_rows based on the order in combined_table
+indices_parent <- combined_table_parent %>%
+  group_by(RatingType, Construct) %>%
+  summarize(n = n(), .groups = "drop") %>%
+  mutate(group_name = Construct) %>%
+  pull(n, name = group_name)
+
+indices
+# Now reorder it to match the order in combined_table
+desired_order_parent = combined_table_parent |>
+  distinct(RatingType, Construct, .keep_all = TRUE) %>%
+  pull(Construct)
+
+# Now reorder it to match the order in combined_table
+desired_order_parent
+indices_parent = indices_parent[desired_order_arent] 
+
+
+```
+
+```{r}
+combined_table_parent
+```
+```{r}
+
+CombinedWideParent = combined_table_parent |>
+  pivot_wider(
+    id_cols = c(Construct, Model),
+    names_from = RatingType,
+    values_from = c(Chi.Square, df, CFI, RMSEA),
+    names_sep = "_"
+  )
+CWP = CombinedWideParent |> select(Construct,
+                             Model,
+                             ends_with("Mom"),
+                             ends_with("Dad"))
+
+CWP |>  kable(
+    format = "html",
+    digits = 3,
+    caption = "Model Fit Statistics by Rating Type",
+    col.names = c(
+      "Construct", "Model",
+      # Mom
+      "χ²", "df", "CFI", "RMSEA",
+      # Dad
+      "χ²", "df", "CFI", "RMSEA"
+    )
+  ) |>
+  kable_styling(bootstrap_options = c("striped", "hover"), 
+                full_width = TRUE) |>
+  add_header_above(c(" " = 2,
+                    "Mom" = 4,
+                    "Dad" = 4
+                    )) |>
+  row_spec(0, align = "c") |>
+  column_spec(1:2, bold = TRUE)
+
+```
+
+## Parent Univariate Growth Curves
 ```{r} 
 
 ParentUnivariateTempCurves = ParentMeasurementInvariance |> 
   select(RatingType, Construct, FinalModel) |>
   rename(MeasurementModel = FinalModel)
-
+ ParentUnivariateTempCurves  
 ```
 
 ```{r}
@@ -2278,21 +2371,22 @@ ParentUnivariateTempCurves = ParentUnivariateTempCurves  |>
                                            mutate(UnivarGCSyntax =  list(GenerateUnivariateGrowthCurve(MeasurementModel,
                                                                     CenteredSlopeWeights,
                                                                     Construct,
-                                                                    RatingType,<<<<'Child'>>>>>>))) |> 
+                                                                    RatingType,RatingType))) |> 
                                                                                     ungroup() |> 
                                                                                       select(-MeasurementModel)
+#cat(FormatLavaanString(ParentUnivariateTempCurves[1,]$UnivarGCSyntax[[1]]))
 ```
 
 ```{r}
 
-ParentUnivariateModelFitObjects <- future_apply(ParentUnivariateTempCurves,
+ParentUnivariateModelFitObjects = future_apply(ParentUnivariateTempCurves,
   MARGIN = 1,
   FUN = function(x) {
     ModelString = FormatLavaanString(x[["UnivarGCSyntax"]])
     #print(ModelString)
     lavaan(
       model = ModelString, # lavaan and not growth()
-      data = ZPersonality,
+      data = ZParentPersonality,
       missing = "fiml",
       parallel = "multicore",
       estimator = "MLR",
@@ -2304,7 +2398,122 @@ ParentUnivariateModelFitObjects <- future_apply(ParentUnivariateTempCurves,
   },
   future.seed=TRUE)
 ```
+### Saving
 
+```{r}
+
+save(ParentUnivariateModelFitObjects,
+     file = paste0("FittedUnivariateModelsObjects_ParentPersonality_",
+                                               CurrentDateString,".RData"))
+
+AllUnivariateStandardizedSolutionsParent <- future_lapply(ParentUnivariateModelFitObjects,
+                                                    FUN = function(x) {standardizedsolution(x)},
+                                                    future.seed = TRUE)
+save(AllUnivariateStandardizedSolutions,
+    file = paste0("AllUnivariateModelsStandardizedSolutions_ParentPersonalityTemperament_",
+                                                        CurrentDateString,
+                                                        ".RData"))
+
+ParentUnivariateTempCurves$StandardizedSolution <- AllUnivariateStandardizedSolutionsParent
+head(ParentUnivariateTempCurves)
+```
+
+
+## Parent Slope-Intercept Correlations
+
+```{r}
+
+GetSlopeInterceptCorrelationParent <- function(row) {
+  # First, we record some values from the row in question
+  solution <- row$StandardizedSolution
+  person <- row$RatingType
+  Construct <- row$Construct
+  
+  LatentInterceptText <- paste0(person, Construct, "Intercept")
+  LatentSlopeText <- paste0(person, Construct, "Slope")
+
+  # get the row
+  filtered_row <- solution |>
+    filter(
+      op == "~~",
+      lhs == LatentInterceptText,
+      rhs == LatentSlopeText
+    ) |>
+    select(lhs, op, rhs, est.std, pvalue, ci.lower, ci.upper)
+
+  #print(filtered_row)
+
+  # add the relevant data back in: we aren't saving this to the original table; we are creating a new one.
+  NewRow <- filtered_row |>
+    mutate(
+      Person = person,
+      Construct = Construct,
+    )
+
+  return(NewRow)
+}
+
+
+UnivariateSlopeInterceptEstimateRowsParent <- future_apply(ParentUnivariateTempCurves,
+  MARGIN = 1,
+  FUN = function(row) {
+    GetSlopeInterceptCorrelationParent (row)
+  }) |> bind_rows()
+
+          
+UnivariateSlopeInterceptEstimateRowsParent
+
+write.csv(UnivariateSlopeInterceptEstimateRowsParent,
+          paste0("UnivariateSlopeInterceptCorrelations_ParentPersonality_",CurrentDateString,".csv"))
+
+
+UnivariateSlopeInterceptEstimateRowsParent
+```
+#### Kabling
+
+```{r}
+UnivariateSlopeInterceptEstimateRowsParent_wide = UnivariateSlopeInterceptEstimateRowsParent |>
+  pivot_wider(
+    id_cols = Construct,
+    names_from = Person,
+    values_from = c(est.std, pvalue, ci.lower, ci.upper),
+    names_sep = "_"
+  )
+UnivariateSlopeInterceptEstimateRowsParent_wide
+```
+
+```{r}
+UnivariateSlopeInterceptEstimateRowsParent_wide  |>
+  kable(
+    format = "html",
+    digits = 3,
+    align = c('l', rep('c', 8)),  # Left align construct, center others
+    caption = "Personality Slope-Intercept Correlation",
+    col.names = c(
+      "Construct",
+      # Mom
+      "β", "p", "95% CI LL", "95% CI UL",
+      # Dad
+      "β", "p", "95% CI LL", "95% CI UL"
+    )
+  ) |>
+  kable_styling(
+    bootstrap_options = c("striped", "hover"),
+    full_width = TRUE,
+    font_size = 12
+  ) |>
+  add_header_above(c(" " = 1,
+                    "Mom" = 4,
+                    "Dad" = 4
+                    )) |>
+  row_spec(0, align = "c", bold = TRUE) |>
+  column_spec(1, bold = FALSE) |>  # APA doesn't bold the first column
+  footnote(
+    general = "Note. CI = confidence interval; LL = lower limit; UL = upper limit. Bold values indicate p < .05.",
+    general_title = "",
+    threeparttable = TRUE
+  )
+```
 ```{r}
 #  BivariateModelDirectoryTable:
 #  LHSPerson,LHSRatingType,LHSConstruct,LHS_UNivarModelString,RHSPerson,RHSConstruct,RHS_UnivarModelString,
@@ -2317,25 +2526,25 @@ ParentUnivariateModelFitObjects <- future_apply(ParentUnivariateTempCurves,
 #MakeBivariateModel(Model1_String,Model2_String)
 
 
- CombinedModelString <- paste(LHS_STRING, RHS_STRING, sep = "\n")
+ #CombinedModelString <- paste(LHS_STRING, RHS_STRING, sep = "\n")
 
         ### now need to add the bivariate bits
-        Line1 <- "###Bivariate Bits:"
-        Line2 <- paste(paste0(Dyad1, LHSDomain, "Intercept"), "~~", paste0(Dyad2, RHSDomain, "Intercept"), sep = " ")
-        Line3 <- paste(paste0(Dyad1, LHSDomain, "Slope"), "~~", paste0(Dyad2, RHSDomain, "Slope"), sep = " ")
-        Line4 <- paste(paste0(Dyad1, LHSDomain, "Intercept"), "~~", paste0(Dyad2, RHSDomain, "Slope"), sep = " ")
-        Line5 <- paste(paste0(Dyad2, RHSDomain, "Intercept"), "~~", paste0(Dyad1, LHSDomain, "Slope"), sep = " ")
+ #       Line1 <- "###Bivariate Bits:"
+#        Line2 <- paste(paste0(Dyad1, LHSDomain, "Intercept"), "~~", paste0(Dyad2, RHSDomain, "Intercept"), sep = " ")
+#        Line3 <- paste(paste0(Dyad1, LHSDomain, "Slope"), "~~", paste0(Dyad2, RHSDomain, "Slope"), sep = " ")
+#        Line4 <- paste(paste0(Dyad1, LHSDomain, "Intercept"), "~~", paste0(Dyad2, RHSDomain, "Slope"), sep = " ")
+#        Line5 <- paste(paste0(Dyad2, RHSDomain, "Intercept"), "~~", paste0(Dyad1, LHSDomain, "Slope"), sep = " ")
 
 
 
-        BivariateLines <- paste(Line1, Line2, Line3, Line4, Line5, sep = "\n")
+#        BivariateLines <- paste(Line1, Line2, Line3, Line4, Line5, sep = "\n")
         # cat(BivariateLines)
         # cat('\n')
 
-        WholeModel <- paste(CombinedModelString, BivariateLines, sep = "\n")
+#        WholeModel <- paste(CombinedModelString, BivariateLines, sep = "\n")
 
-        row_df <- data.frame(Dyad1, Dyad2, LGCType, TrajectoryType, LHSDomain, RHSDomain, WholeModel)
-        BivariateRows <- append(BivariateRows, list(row_df))
+#        row_df <- data.frame(Dyad1, Dyad2, LGCType, TrajectoryType, LHSDomain, RHSDomain, WholeModel)
+#        BivariateRows <- append(BivariateRows, list(row_df))
 ```
 
 #@@@@@@@@
