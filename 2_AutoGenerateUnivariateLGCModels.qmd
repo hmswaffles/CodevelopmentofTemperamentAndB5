@@ -2236,7 +2236,7 @@ RunAllCombinations2 <- function(ModelDirectory, Data) {
     #        FitTable = list(MI_Results$FitTable)
     #   )
     
-  #parallel version: 
+  # parallel version: 
   results <- combinations |>
     mutate(
       MI_Results = future_map2(
@@ -2514,38 +2514,322 @@ UnivariateSlopeInterceptEstimateRowsParent_wide  |>
     threeparttable = TRUE
   )
 ```
+#BIVARIATE LATENT GROWTH CURVES 
+Here we braid together the rows from the temperament and personality model directorys
+
 ```{r}
-#  BivariateModelDirectoryTable:
-#  LHSPerson,LHSRatingType,LHSConstruct,LHS_UNivarModelString,RHSPerson,RHSConstruct,RHS_UnivarModelString,
-#  Add: => BivariateModelString, Bivariate Model Fit Obj
-#  Save
-#  30 Child * 10 Parent ==> 300 models
+BivariateModelDirectory = cross_join(UnivariateTempCurves,
+           ParentUnivariateTempCurves,
+           suffix = c('_Temp','_Pers') 
+           #suffix has to be length two, so it should be "suffixes=()"
+           )
+
+save(BivariateModelDirectory,
+     file=paste0("BivariateModelDirectory",#this argument should be "filename"
+            CurrentDateString,".RData"))
+
+```
+
+
+```{r}
+
+AA = BivariateModelDirectory |> slice(1)
+AA$UnivarGCSyntax_Temp
+AA$UnivarGCSyntax_Pers
 ```
 
 ```{r}
-#MakeBivariateModel(Model1_String,Model2_String)
+MakeBivariateModel = function(LHSPerson,LHSConstruct,LHSBlocks,
+                              RHSPerson,RHSConstruct,RHSBlocks) {
+  
+        #print(typeof(LHSBlocks))
+        #print(typeof(RHSBlocks))
+       # warning("This Function Assumes that the Child Blocks and associated parms are the first argument")
+        #First, we combine the blocks into one list 
+        BivarModelBlocks = c(LHSBlocks,RHSBlocks)
 
+        #Next, we add five lines of lavaan: 
+        Line1 <- "\n \n ###Bivariate Bits:"
+        Line2 <- paste(paste0(LHSPerson,LHSConstruct, "Intercept"), "~~", paste0(RHSPerson, RHSConstruct, "Intercept"), sep = " ")
+        Line3 <- paste(paste0(LHSPerson, LHSConstruct, "Slope"), "~~", paste0(RHSPerson, RHSConstruct, "Slope"), sep = " ")
+        Line4 <- paste(paste0(LHSPerson, LHSConstruct, "Intercept"), "~~", paste0(RHSPerson, RHSConstruct, "Slope"), sep = " ")
+        Line5 <- paste(paste0(RHSPerson, RHSConstruct, "Intercept"), "~~", paste0(LHSPerson, LHSConstruct, "Slope"), sep = " ")
 
- #CombinedModelString <- paste(LHS_STRING, RHS_STRING, sep = "\n")
-
-        ### now need to add the bivariate bits
- #       Line1 <- "###Bivariate Bits:"
-#        Line2 <- paste(paste0(Dyad1, LHSDomain, "Intercept"), "~~", paste0(Dyad2, RHSDomain, "Intercept"), sep = " ")
-#        Line3 <- paste(paste0(Dyad1, LHSDomain, "Slope"), "~~", paste0(Dyad2, RHSDomain, "Slope"), sep = " ")
-#        Line4 <- paste(paste0(Dyad1, LHSDomain, "Intercept"), "~~", paste0(Dyad2, RHSDomain, "Slope"), sep = " ")
-#        Line5 <- paste(paste0(Dyad2, RHSDomain, "Intercept"), "~~", paste0(Dyad1, LHSDomain, "Slope"), sep = " ")
-
-
-
-#        BivariateLines <- paste(Line1, Line2, Line3, Line4, Line5, sep = "\n")
+        BivariateLines <- paste(Line1, Line2, Line3, Line4, Line5, sep = "\n")
         # cat(BivariateLines)
         # cat('\n')
 
-#        WholeModel <- paste(CombinedModelString, BivariateLines, sep = "\n")
+         BivarModelBlocks$BivariateLines = BivariateLines
 
-#        row_df <- data.frame(Dyad1, Dyad2, LGCType, TrajectoryType, LHSDomain, RHSDomain, WholeModel)
-#        BivariateRows <- append(BivariateRows, list(row_df))
+        return(do.call(c, BivarModelBlocks))
+}
+AA = BivariateModelDirectory|>slice(1)
+
+BB = MakeBivariateModel(AA$Person_Temperament,
+                   AA$Construct_Temp,
+                   AA$UnivarGCSyntax_Temp,
+                   AA$RatingType_Pers,
+                   AA$Construct_Pers,
+                   AA$UnivarGCSyntax_Pers)
+CC = do.call(c, BB)
+str(CC)
+PrintListAsModel <- function(lst) {
+  for (i in seq_along(lst)) {
+    nm <- names(lst)[i]
+    cat("# [", i, "] ", nm, "\n", sep = "")
+    if (is.character(lst[[i]])) {
+      # Print each line of the character vector
+      cat(lst[[i]], sep = "\n")
+      cat("\n")  # extra blank line for spacing
+    } else {
+      # Show the type if it's not character
+      cat("# Not a character vector. Type:", class(lst[[i]]), "\n\n")
+    }
+  }
+}
+PrintListAsModel(CC)
 ```
+#flatten
+```{r}
+FlattenListToLavaanString <- function(lst) {
+  # Use lapply() to map each element to a character vector of lines.
+  # Then unlist everything and paste.
+
+  lines <- unlist(lapply(seq_along(lst), function(i) {
+    nm <- names(lst)[i]
+    block <- lst[[i]]
+
+    # Start each block with a header line: "# [index] name"
+    header_line <- paste0("# [", i, "] ", nm)
+
+    # If it's a character vector, stick in the lines. Otherwise note the class.
+    if (is.character(block)) {
+      c(header_line, block, "")  # extra blank line after
+    } else {
+      c(header_line, paste0("# Not a character vector. Type: ", class(block)), "")
+    }
+  }))
+
+  # Now turn that long character vector into one multi-line string
+  paste(lines, collapse = "\n")
+}
+FlattenListToLavaanString(CC)
+```
+#Making Bivariate Models
+```{r}
+AA = BivariateModelDirectory|>slice(1)
+
+BB = MakeBivariateModel(AA$Person_Temperament,
+                   AA$Construct_Temp,
+                   AA$UnivarGCSyntax_Temp,
+                   AA$RatingType_Pers,
+                   AA$Construct_Pers,
+                   AA$UnivarGCSyntax_Pers)
+
+BivariateModelDirectory = BivariateModelDirectory |> 
+  rowwise() |> 
+  mutate(BivariateModelSyntax = list(MakeBivariateModel(Person_Temperament,
+                                                        Construct_Temp,
+                                                        UnivarGCSyntax_Temp,
+                                                        RatingType_Pers,
+                                                        Construct_Pers,
+                                                        UnivarGCSyntax_Pers))) |> ungroup()
+                                                        
+                                                     
+
+#cat(FlattenListToLavaanString(BivariateModelDirectory$BivariateModelSyntax[[1]]))
+```
+```{r}
+all(ZTemperament$FAMID %in% ZParentPersonality$FAMID) #TRUE
+all(ZParentPersonality$FAMID%in% ZTemperament$FAMID ) #TRUE
+#inner join it is, as expected. 
+JoinedData = inner_join(ZTemperament,ZParentPersonality,by='FAMID')
+ZTemperament$FAMID ~%in% ZParentPersonality$FAMID
+#length(colnames(ZTemperament)) + length(colnames(ZParentPersonality))== length(colnames(JoinedData))-1
+```
+```{r}
+
+BivariateModelFitObjects = future_apply(BivariateModelDirectory,
+  MARGIN = 1,
+  FUN = function(x) {
+    ModelString = FlattenListToLavaanString(x[["BivariateModelSyntax"]])
+    #print(ModelString)
+    lavaan(
+      model = ModelString, # lavaan and not growth()
+      data = JoinedData,
+      missing = "fiml",
+      parallel = "multicore",
+      estimator = "MLR",
+      control = list(
+      iter.max = 300,
+      em.h1.iter.max = 500
+      )
+    ) # default
+  },
+  future.seed=TRUE)
+```
+#saving!
+```{r}
+
+save(BivariateModelFitObjects,
+     file = paste0("FittedBivariateModelsObjects_",CurrentDateString,".RData"))
+                
+
+
+AllBivariateStandardizedSolutions <- future_lapply(BivariateModelFitObjects, FUN = {
+  function(x) standardizedsolution(x)
+}, future.seed = TRUE)
+
+BivariateModelDirectory$StandardizedSolutionBivar <- AllBivariateStandardizedSolutions
+save(BivariateModelDirectory,
+     file = paste0("AllBivariateModelsWithStandardizedSolutions_",
+     CurrentDateString,".RData"))
+
+```
+#Getting table of model fit stats
+
+```{r}
+BivariateModelDirectory$BivarFitMeasures = future_lapply(
+    BivariateModelFitObjects,
+    FUN = function(x) {
+      vals <- fitmeasures(x, c("df","chisq","rmsea","cfi"))
+      as_tibble_row(vals)
+    },
+    future.seed = TRUE
+  ) |>
+  bind_rows()
+
+ExpandedBivarTable = BivariateModelDirectory |> select(RatingType_Temp,Construct_Temp,RatingType_Pers,Construct_Pers,BivarFitMeasures) |> unnest_wider(BivarFitMeasures) 
+ExpanedBivarTable
+class(ExpanedBivarTable)
+colnames(ExpanedBivarTable)
+```
+#Kabling
+
+```{r}
+
+ExpandedBivarTable = ExpanedBivarTable |>
+  mutate(RatingType_Temp = case_when(
+    RatingType_Temp == 'parent_child_mean' ~ 'Parent-Child Composite',
+    RatingType_Temp== 'child_mean' ~ 'Child Self Rating',
+    RatingType_Temp == 'mom_dad_mean' ~ 'Parental Observer Rating'
+  ))|>
+  mutate(Construct_Temp = case_when(
+    Construct_Temp == 'EffortfulControl' ~ 'Effortful Control',
+    Construct_Temp == 'Activation' ~ 'Activation Control',
+    Construct_Temp == 'Attentional' ~ 'Attentional Control',
+    Construct_Temp == 'Inhibitory' ~ 'Inhibitory Control',
+    Construct_Temp == 'NegativeEmotionality' ~ 'Negative Emotionality',
+    Construct_Temp == 'DepressedM' ~ 'Depressed Mood',
+    Construct_Temp == 'Fear' ~ 'Fear',
+    Construct_Temp == 'Frustration' ~ 'Frustration',
+    Construct_Temp == 'Surgency' ~ 'Surgency',
+    Construct_Temp == 'Affiliation' ~ 'Affiliation',
+    .default = Construct_Temp
+  ))
+
+BivarWide <- ExpandedBivarTable %>%
+  # First, select only the columns you need for pivoting and ID
+  select(
+    Construct_Temp,
+    RatingType_Pers,
+    Construct_Pers,
+    RatingType_Temp,
+    df,
+    chisq,
+    rmsea,
+    cfi
+  ) %>%
+  pivot_wider(
+    # These columns define the "unique row" in the wide format
+    id_cols = c(Construct_Temp, RatingType_Pers, Construct_Pers),
+    
+    # The column whose values become *new column names*
+    # i.e. one set of columns for each unique value of RatingType_Temp
+    names_from = RatingType_Temp,
+    
+    # The columns you want to spread across those new columns
+    values_from = c(df, chisq, rmsea, cfi),
+    
+    # (Optional) Choose a naming scheme for the new columns:
+    names_sep = "_"
+    # or names_glue = "{.value}_{RatingType_Temp}" 
+    # if you want more control
+  )
+colnames(BivarWide)
+BivarWideReordered <- BivarWide %>%
+  select(
+    # Your ID/grouping columns:
+    Construct_Temp,
+    RatingType_Pers,
+    Construct_Pers,
+    
+    # Parent-Child Composite columns
+    `df_Parent-Child Composite`,
+    `chisq_Parent-Child Composite`,
+    `rmsea_Parent-Child Composite`,
+    `cfi_Parent-Child Composite`,
+    
+    # Child Self Rating columns
+    `df_Child Self Rating`,
+    `chisq_Child Self Rating`,
+    `rmsea_Child Self Rating`,
+    `cfi_Child Self Rating`,
+    
+    # Parental Observer Rating columns
+    `df_Parental Observer Rating`,
+    `chisq_Parental Observer Rating`,
+    `rmsea_Parental Observer Rating`,
+    `cfi_Parental Observer Rating`
+  )
+
+BivarWideReordered  |> 
+ mutate(across(where(is.numeric), round, 3)) |> arrange()
+  kable(
+    format = "html",
+    digits = 3,
+    # Left-align the first 3 columns, center the next 12 columns
+    align  = c("l", "l", "l", rep("c", 12)),
+    # You can specify friendlier column display names if you want:
+    col.names = c(
+      "Construct_Temp", 
+      "RatingType_Pers",
+      "Construct_Pers",
+      # Parent-Child Composite
+      "df", "chisq", "rmsea", "cfi",
+      # Child Self Rating
+      "df", "chisq", "rmsea", "cfi",
+      # Parental Observer Rating
+      "df", "chisq", "rmsea", "cfi"
+    ),
+    caption = "Bivariate Fit Measures by Rating Type"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover"),
+    full_width = FALSE,
+    font_size  = 12
+  ) %>%
+  # Add 3 "spanner" headers above the relevant sets of columns
+  add_header_above(
+    c(
+      " " = 3,
+      "Parent-Child Composite"   = 4,
+      "Child Self Rating"        = 4,
+      "Parental Observer Rating" = 4
+    )
+  ) %>%
+  row_spec(0, bold = TRUE)
+```
+
+#Getting Slope-Slope Parameters
+```{r}
+
+BivariateModelDirectory$StandardizedSolutionBivar[[1]] |> filter(grepl('Slope',lhs),
+                                                                 grepl("Slope",rhs),
+                                                                 lhs!=rhs)
+
+```
+
 
 #@@@@@@@@
 #To Do:
