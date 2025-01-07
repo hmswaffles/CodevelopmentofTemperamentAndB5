@@ -417,7 +417,7 @@ TestStrict = GenerateBasicMeasurementModel("Strict",
 #cat(FormatLavaanString(TestStrong)) #etc.
 ```
 
-# Automated Measurment Invariance Tuning
+# PART 2: Automated Measurment Invariance Tuning
 
 ### Getting number of latent variables
 
@@ -1273,6 +1273,8 @@ CreateFinalComparisonTable <- function(mi_results, data_) {
 
 # ...
 
+# PART 3: Applying the auto MI code
+
 # Directory Table of Measurement Models
 
 ```{r}
@@ -1686,7 +1688,7 @@ CombinedWideOrdered |>  kable(
 # ....
 
 
-# UNIVARIATE GROWTH CURVES TEMPERAMENT
+# Part 4: UNIVARIATE GROWTH CURVES TEMPERAMENT
 
 ```{r}
 
@@ -2048,8 +2050,8 @@ UnivariateSlopeInterceptEstimateRows_wide |>
 
 
 # ...
-# PARENT PERSONALITY
-Here we auto generate all MI models and use the same procedure as above
+# Part 5: PARENT PERSONALITY
+Here we auto generate all MI models and use the same procedure as above, and get to univariate growth curves
 ```{r}
 head(Personality)
 head(Temperament)
@@ -2514,7 +2516,7 @@ UnivariateSlopeInterceptEstimateRowsParent_wide  |>
     threeparttable = TRUE
   )
 ```
-#BIVARIATE LATENT GROWTH CURVES 
+#PART 6: BIVARIATE LATENT GROWTH CURVES 
 Here we braid together the rows from the temperament and personality model directorys
 
 ```{r}
@@ -2589,7 +2591,7 @@ PrintListAsModel <- function(lst) {
 }
 PrintListAsModel(CC)
 ```
-#flatten
+
 ```{r}
 FlattenListToLavaanString <- function(lst) {
   # Use lapply() to map each element to a character vector of lines.
@@ -2644,7 +2646,7 @@ all(ZTemperament$FAMID %in% ZParentPersonality$FAMID) #TRUE
 all(ZParentPersonality$FAMID%in% ZTemperament$FAMID ) #TRUE
 #inner join it is, as expected. 
 JoinedData = inner_join(ZTemperament,ZParentPersonality,by='FAMID')
-ZTemperament$FAMID ~%in% ZParentPersonality$FAMID
+#ZTemperament$FAMID ~%in% ZParentPersonality$FAMID
 #length(colnames(ZTemperament)) + length(colnames(ZParentPersonality))== length(colnames(JoinedData))-1
 ```
 ```{r}
@@ -2823,51 +2825,194 @@ BivarWideReordered  |>
 
 #Getting Slope-Slope Parameters
 ```{r}
-
-BivariateModelDirectory$StandardizedSolutionBivar[[1]] |> filter(grepl('Slope',lhs),
-                                                                 grepl("Slope",rhs),
-                                                                 lhs!=rhs)
-
+BivariateModelDirectory$StandardizedSolutionBivar[[1]]
+BivariateModelDirectory$SlopeSlopeCorrs = future_lapply(
+    seq_along(BivariateModelDirectory$StandardizedSolutionBivar),
+    FUN = function(i) {
+      x <- BivariateModelDirectory$StandardizedSolutionBivar[[i]]
+      
+      # Extract the corresponding metadata from the same row
+      rating_type_temp <- BivariateModelDirectory$RatingType_Temp[i]
+      construct_temp <- BivariateModelDirectory$Construct_Temp[i]
+      rating_type_pers <- BivariateModelDirectory$RatingType_Pers[i]
+      construct_pers <- BivariateModelDirectory$Construct_Pers[i]
+      
+      # Filter and select relevant rows and add metadata
+      x %>%
+        filter(grepl("Intercept", lhs), grepl("Intercept", rhs), lhs != rhs) %>%
+        select(est.std, se, pvalue, ci.lower, ci.upper) %>%
+        mutate(
+          RatingType_Temp = rating_type_temp,
+          Construct_Temp = construct_temp,
+          RatingType_Pers = rating_type_pers,
+          Construct_Pers = construct_pers
+        ) %>%
+        as_tibble()
+    },
+    future.seed = TRUE
+) %>%
+  bind_rows(.id = "ModelName")
 ```
 
-
-#@@@@@@@@
-#To Do:
-- Set OutputDateFlag!
-- Re-run this whole file. Adjust dates of Outputs. DONE.
-- Generate all parent MI Models. DONE. 
-
-- Fit and Kable all Parent MI Models <= NOT YET DONE (10-30 minutes)
-- Extract all standardized solutions, all slope-intercept correlations, and kable. Save all relevant outputs.
-
-Jan 3: code for bi-variate growth curve generation:
-- Generate all Bivariate Growth Curves
-- Fit all Bivariate Growth Curves
 ```{r}
-Is this as simple as: 
-expand.grid(TemperamentUnivariateGCs,PersonalityUnivariateGCs)
-and then having a function that takes each row => row[[1]] + '\\n' + row[[2]] + <Bivariate Additions>
-need ids for each model...
+
+SlopeSlopeTable = BivariateModelDirectory |> 
+  select(SlopeSlopeCorrs) |> unnest(SlopeSlopeCorrs) |>
+  mutate(RatingType_Temp = case_when(
+    RatingType_Temp == 'parent_child_mean' ~ 'Parent-Child Composite',
+    RatingType_Temp == 'child_mean' ~ 'Child Self Rating',
+    RatingType_Temp == 'mom_dad_mean' ~ 'Parental Observer Rating'
+  )) %>%
+  mutate(Construct_Temp = case_when(
+    Construct_Temp == 'EffortfulControl' ~ 'Effortful Control',
+    Construct_Temp == 'Activation' ~ 'Activation Control',
+    Construct_Temp == 'Attentional' ~ 'Attentional Control',
+    Construct_Temp == 'Inhibitory' ~ 'Inhibitory Control',
+    Construct_Temp == 'NegativeEmotionality' ~ 'Negative Emotionality',
+    Construct_Temp == 'DepressedM' ~ 'Depressed Mood',
+    Construct_Temp == 'Fear' ~ 'Fear',
+    Construct_Temp == 'Frustration' ~ 'Frustration',
+    Construct_Temp == 'Surgency' ~ 'Surgency',
+    Construct_Temp == 'Affiliation' ~ 'Affiliation',
+    .default = Construct_Temp
+  )) |>  pivot_wider(
+    id_cols = c(Construct_Temp, RatingType_Pers, Construct_Pers),
+    names_from = RatingType_Temp,
+    values_from = c(est.std, se, pvalue, ci.lower, ci.upper),
+    names_sep = "_"
+  )
+SlopeSlopeTableWideReordered = SlopeSlopeTable %>%
+  select(
+    Construct_Temp,
+    RatingType_Pers,
+    Construct_Pers,
+    
+    # Parent-Child Composite
+    ends_with("_Parent-Child Composite"),
+    
+    # Child Self Rating
+    ends_with("_Child Self Rating"),
+    
+    # Parental Observer Rating
+    ends_with("_Parental Observer Rating")
+  )
+
+ SlopeSlopeTableWideReordered  |> mutate(across(where(is.numeric), round, 3)) %>%
+  kable(
+    format = "html",
+    digits = 3,
+    align = c("l", "l", "l", rep("c", 15)),
+    col.names = c(
+      "Construct Temp", "Rating Type Pers", "Construct Pers",
+      # Parent-Child Composite
+      "Est. Std", "SE", "p", "CI Lower", "CI Upper",
+      # Child Self Rating
+      "Est. Std", "SE", "p", "CI Lower", "CI Upper",
+      # Parental Observer Rating
+      "Est. Std", "SE", "p", "CI Lower", "CI Upper"
+    ),
+    caption = "Level-Level Correlations by Rating Type"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover"),
+    full_width = FALSE,
+    font_size = 12
+  ) %>%
+  add_header_above(
+    c(
+      " " = 3,
+      "Parent-Child Composite"   = 5,
+      "Child Self Rating"        = 5,
+      "Parental Observer Rating" = 5
+    )
+  ) %>%
+  row_spec(0, bold = TRUE)
+ 
+ 
+ 
+SlopeSlopeTableWideReordered_for_kable  = SlopeSlopeTableWideReordered  |>  mutate(across(where(is.numeric), round, 3)) %>%
+  
+  # Then apply cell_spec conditionally
+  mutate(
+    # --- Parent-Child Composite columns ---
+    across(
+      c(`est.std_Parent-Child Composite`,
+        `se_Parent-Child Composite`,
+        `ci.lower_Parent-Child Composite`,
+        `ci.upper_Parent-Child Composite`),
+      ~ ifelse(`pvalue_Parent-Child Composite` < 0.05,
+               cell_spec(.x, format = "html", bold = TRUE),
+               as.character(.x))
+    ),
+    `pvalue_Parent-Child Composite` = ifelse(
+      `pvalue_Parent-Child Composite` < 0.05,
+      cell_spec(`pvalue_Parent-Child Composite`, format = "html", bold = TRUE),
+      as.character(`pvalue_Parent-Child Composite`)
+    ),
+    
+    # --- Child Self Rating columns ---
+    across(
+      c(`est.std_Child Self Rating`,
+        `se_Child Self Rating`,
+        `ci.lower_Child Self Rating`,
+        `ci.upper_Child Self Rating`),
+      ~ ifelse(`pvalue_Child Self Rating` < 0.05,
+               cell_spec(.x, format = "html", bold = TRUE),
+               as.character(.x))
+    ),
+    `pvalue_Child Self Rating` = ifelse(
+      `pvalue_Child Self Rating` < 0.05,
+      cell_spec(`pvalue_Child Self Rating`, format = "html", bold = TRUE),
+      as.character(`pvalue_Child Self Rating`)
+    ),
+    
+    # --- Parental Observer Rating columns ---
+    across(
+      c(`est.std_Parental Observer Rating`,
+        `se_Parental Observer Rating`,
+        `ci.lower_Parental Observer Rating`,
+        `ci.upper_Parental Observer Rating`),
+      ~ ifelse(`pvalue_Parental Observer Rating` < 0.05,
+               cell_spec(.x, format = "html", bold = TRUE),
+               as.character(.x))
+    ),
+    `pvalue_Parental Observer Rating` = ifelse(
+      `pvalue_Parental Observer Rating` < 0.05,
+      cell_spec(`pvalue_Parental Observer Rating`, format = "html", bold = TRUE),
+      as.character(`pvalue_Parental Observer Rating`)
+    )
+  )
+
+# Now build the table with `escape = FALSE`
+SlopeSlopeTableWideReordered_for_kable %>%
+  kable(
+    format = "html",
+    escape = FALSE,  # <--- important!
+    digits = 3,
+    align = c("l", "l", "l", rep("c", 15)),
+    col.names = c(
+      "Construct Temp", "Rating Type Pers", "Construct Pers",
+      # Parent-Child Composite
+      "Est. Std", "SE", "p", "CI Lower", "CI Upper",
+      # Child Self Rating
+      "Est. Std", "SE", "p", "CI Lower", "CI Upper",
+      # Parental Observer Rating
+      "Est. Std", "SE", "p", "CI Lower", "CI Upper"
+    ),
+    caption = "Level-Level Correlations by Rating Type"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover"),
+    full_width = FALSE,
+    font_size = 12
+  ) %>%
+  add_header_above(
+    c(
+      " " = 3,
+      "Parent-Child Composite"   = 5,
+      "Child Self Rating"        = 5,
+      "Parental Observer Rating" = 5
+    )
+  ) %>%
+  row_spec(0, bold = TRUE)
 ```
-
-```{r}
-
-
-
-```
-```{r}
-ModelDirectory
-3 by 10 Child Temperament Models crossed with 2 by five Parent Personality Models
-```
-
-
-2) Fit all models
-#3) Extract all standardized solutions
-#4) Extract all slope-intercept correlations
-#5) Kable the slope-intercept correlations
-#6) Bivariate Growth Curves
-#7) Level-Level and Slope-Slope tables (by 12.27.2024???)....
-
-TO Do: Rerun this whole file. 
-
-

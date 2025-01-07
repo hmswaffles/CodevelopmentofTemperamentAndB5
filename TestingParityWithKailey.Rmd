@@ -92,15 +92,16 @@ Slope ~~ Slope
 Level ~~ Slope"
 
 AAA = lavaan(model = TestModel,
-             data = Temperament,
+             data = ZTemperament,
              missing = "fiml",
              parallel = "multicore",
              estimator = "MLR",
              control = list(
                  iter.max = 300,
                  em.h1.iter.max = 500))
-
-#Slope-Level covariance =  -0.306
+summary(AAA,std=T,fit=T)
+#Standardized Slope-Level covariance =  -0.306. Unstandardized:  -0.089 
+#Kailey's unstandardized: -.003. Her version uses only the mother+child composites, not mom+dad+child composites.
 
 
 TestModel2 = "# Measurement Model
