@@ -3766,3 +3766,180 @@ BaseAgeInteractionTable |> rename("Temperament Rating Type" = RatingType,
                       kable("html", escape = FALSE) |>
                       kable_styling(full_width = FALSE, font_size = 12)
 ```
+
+
+
+#  !!!! RQ3 !!!
+```{r}
+JoinedData = JoinedData |> select(-X)
+head(JoinedData[,c(1,12:length(colnames(JoinedData)))])
+```
+
+```{r}
+#LongData = #
+  
+LongData = JoinedData[,c(1,12:length(colnames(JoinedData)))] |>
+  pivot_longer(
+    cols = -FAMID,
+    names_to = "variable",
+    values_to = "score"
+  ) |> 
+  mutate(
+    Person = case_when(
+      str_detect(variable, "^M") ~ "Mother",
+      str_detect(variable, "^D") ~ "Father",
+      .default = 'Child'),
+    Wave = str_extract(variable, 'W\\d+'),
+    Construct = str_extract(variable, '[^_]+(?=_[^_]*$)')) |> 
+       mutate(
+          underscore_count = str_count(variable, "_"),
+         ConstructType = if_else(underscore_count == 3, "Personality", "Temperament"))
+    
+LongData = LongData |> 
+         mutate(
+               RatingType = if_else(
+                  ConstructType == 'Temperament',
+                  str_extract(variable, '^[^_]*_[^_]*_[^_]*'),
+                   #1. Anchor to the start of the string
+                   #2. Any number of chars that aren't an underscore
+                   #3. followed by an underscore etc. 
+                  NA_character_
+                  )
+            ) |> 
+              mutate(
+                  RatingType = if_else(
+                  str_detect(RatingType, "^child_mean"),
+                  "child_mean",
+                  RatingType
+                )
+              )
+                   
+```
+
+```{r}
+ 
+NamedLongData = LongData |> 
+  mutate(Construct= case_when(
+    Construct == 'EC' ~ 'Effortful Control',
+    Construct == 'Activation' ~ 'Activation Control',
+    Construct == 'Attentional' ~ 'Attentional Control',
+    Construct == 'Inhibitory' ~ 'Inhibitory Control',
+    Construct == 'NEM' ~ 'Negative Emotionality',
+    Construct == 'DepressedM' ~ 'Depressed Mood',
+    Construct == 'Fear' ~ 'Fear',
+    Construct== 'Frustration' ~ 'Frustration',
+    Construct== 'Surgency' ~ 'Surgency',
+    Construct== 'Affiliation' ~ 'Affiliation',
+    Construct == 'E' ~ 'Extraversion',
+    Construct == 'A' ~ 'Agreeableness',
+    Construct == 'C' ~ 'Conscientiousness',
+    Construct == 'N' ~ 'Neuroticism',
+    Construct == 'O' ~ 'Openness',
+    .default = Construct
+  )) 
+NamedLongData = NamedLongData |> mutate(RatingType = case_when(
+  is.na(RatingType) ~ 'Self',
+  .default = RatingType
+))
+       
+```
+
+```{r}
+Subset = NamedLongData |> filter(RatingType == 'Self' | RatingType == 'parent_child_mean')
+Subset
+```
+```{r}
+#mapping of "conceptually homotypic" constructs
+
+#1. get construct scores for each individual
+#2. associate the "other column" in the mapping tibble via the common column. (Child data => join tiblle based on child construct column)
+#3. left join the two dataframes of construct scores.
+
+construct_pairs = tibble(
+  Child_Construct = c("Effortful Control", "Surgency", "Affiliation", "Negative Emotionality"),
+  Parent_Construct = c("Conscientiousness", "Extraversion", "Agreeableness", "Neuroticism")
+)
+
+child_data <- Subset |>
+  filter(Person == "Child",
+         Construct %in% construct_pairs$Child_Construct) |>
+  group_by(FAMID, Wave, Construct) |>
+  summarise(child_mean = mean(score, na.rm = TRUE), .groups = "drop") |>
+  left_join(construct_pairs, by = c("Construct" = "Child_Construct"))
+
+
+mom_data <- Subset |>
+  filter(Person == "Mother",
+         Construct %in% construct_pairs$Parent_Construct) |>
+  group_by(FAMID, Wave, Construct) |>
+  summarise(mom_mean = mean(score, na.rm = TRUE), .groups = "drop")
+
+childmom_data = child_data |>
+  left_join(mom_data, 
+            by = c("FAMID", "Wave", "Parent_Construct" = "Construct"))
+
+head(dyad_data)
+ChildMother = childmom_data |> 
+    filter(!is.na(mom_mean)) |> 
+  group_by(FAMID, Construct) |> 
+  # 1. Ensure there are enough waves
+  filter(n() >= 3) |> 
+  # 2. Remove groups with zero variance
+  mutate(sd_child = sd(child_mean, na.rm = TRUE),
+         sd_parent = sd(mom_mean, na.rm = TRUE)) |>
+  filter(sd_child != 0, sd_parent != 0) |>
+  summarise(Correlation = cor(child_mean, mom_mean, use = "complete.obs"),
+            .groups = "drop")
+
+
+## dads
+dad_data <- Subset |>
+  filter(Person == "Father",
+         Construct %in% construct_pairs$Parent_Construct) |>
+  group_by(FAMID, Wave, Construct) |>
+  summarise(dad_mean = mean(score, na.rm = TRUE), .groups = "drop")
+
+childdad_data = child_data |>
+  left_join(dad_data, 
+            by = c("FAMID", "Wave", "Parent_Construct" = "Construct"))
+
+head(dyad_data)
+ChildFather = childdad_data |> 
+  filter(!is.na(dad_mean)) |> 
+  group_by(FAMID, Construct) |> 
+  # 1. Ensure there are enough waves
+  filter(n() >= 3) |> 
+  # 2. Remove groups with zero variance
+  mutate(sd_child = sd(child_mean, na.rm = TRUE),
+         sd_parent = sd(dad_mean, na.rm = TRUE)) |>
+  filter(sd_child != 0, sd_parent != 0) |>
+  summarise(Correlation = cor(child_mean, dad_mean, use = "complete.obs"),
+            .groups = "drop")
+
+CombinedData <- bind_rows(
+  ChildMother |> mutate(Label = "Child-Mother"),
+  ChildFather |> mutate(Label = "Child-Father"))
+
+head(CombinedData)
+
+CombinedDataMeansSD <- CombinedData |>
+  group_by(Label, Construct) |>
+  summarize(
+    MeanOfCorrelations = mean(Correlation,na.rm = TRUE),
+    SDOfCorrelations = sd(Correlation,na.rm = TRUE),
+    Size = n(),
+    .groups = "drop"
+  ) |> mutate_if(is.numeric, round, 2)
+
+
+
+FinalCorrTable = left_join(CombinedDataMeansSD, construct_pairs, by = c("Construct" = "Child_Construct"))
+
+```
+# Saving and Kabling
+```{r}
+write.csv(FinalCorrTable,paste0("IntradyadicCorrelationsChildTemperament",CurrentDateString,".csv"))
+FinalCorrTable |> select(Label, Construct, Parent_Construct, MeanOfCorrelations,SDOfCorrelations,Size) |> kable("html", escape = FALSE) |>
+                      kable_styling(full_width = FALSE, font_size = 12,)
+```
+
