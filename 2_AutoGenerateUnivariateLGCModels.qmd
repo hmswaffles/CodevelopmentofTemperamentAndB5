@@ -19,14 +19,21 @@ format:
 ---
 
 # General Outline
-Part 1: code to generate the four measurement models / lavaan strings
-Part 2: code to "auto-tune"
+Part 1: Defines code to generate the four measurement models / lavaan strings
+Part 2: Defines code to "auto-tune" the first three models until (hopefully) strong or partial strong MI criteria are met
+Part 3: Applies the code developed in Parts 1 and 2 to create the measurement models for Child Temperament
+Part 4: Generates Univariate Growth Curves for Child Temperament data
+Part 5: Applies parts 1 and 2 to create the measurement models and Univariate Growth Curves for Parent Personality
+Part 6: Bivariate Growth Curves
+
+Part 7: Moderators (NOT YET IMPLIMENTED)
 
 
 #Housekeeping
 ```{r}
 message("May I suggest turning on 'use rainbow parentheses' in Tools/Global Options/Code/Display?")
 CurrentDateString = format(Sys.Date(), "%m_%d_%Y") # for saving files
+RunTestsBoolean = FALSE #if set to true, then the various cells that are used to test out the functions are run
 ```
 ##Libraries
 ```{r}
@@ -71,10 +78,14 @@ Temperament = read.csv("./Data/ChildTemperamentCFP_Parceled_Composite_Self_Paren
 
 Personality = read.csv("../../MainAnalyses/FinalAnalysisPipeline/Data/ParcledData_6_26_2024__Wave13__FULL__NOT_CENTERED.csv")
 ZPersonality = read.csv("../../MainAnalyses/FinalAnalysisPipeline/Data/ParceledData_ZScoredToBaselineWave_6_26_2024.csv")
-Temperament |> 
+```
+
+```{r}
+if (RunTestsBoolean) {
+  Temperament |> 
   select(FAMID) |> 
   pull(FAMID) |> 
-  sample(size = 10)
+  sample(size = 10)}
 ```
 
 ```{r}
@@ -355,37 +366,40 @@ FormatLavaanString <- function(model_blocks) {
 ```
 
 ```{r}
+if (RunTestsBoolean) {
 cat(FormatLavaanString(GenerateBasicMeasurementModel("Strong",
                               "EffortfulControl",
                               c("W01", "W03", "W05","W07"),
                               "EC",
                               "parent_child_mean",
                               "child",
-                             4)))
+                             4))) }
 ```
 
 Uncomment this section to see this thing in action!
 
 ```{r}
+if (RunTestsBoolean) {
 # to do: instead of commenting out these blocks or erasing the testing bits so that this whole file can be run at the click of a button, make a INCLUD_TESTING boolean that gets set at the the top of the file...
 
 
 #head(Temperament)
-#Blocks = GenerateBasicMeasurementModel("Configural",
-#                              "EffortfulControl",
-#                              c("W01", "W03", "W05","W07"),
-#                              "EC",
-#                              "parent_child_mean",
-#                              "child",
-#                              4)
-#test = FormatLavaanString(Blocks)
+Blocks = GenerateBasicMeasurementModel("Configural",
+                              "EffortfulControl",
+                              c("W01", "W03", "W05","W07"),
+                              "EC",
+                              "parent_child_mean",
+                              "child",
+                              4)
+test = FormatLavaanString(Blocks)
 #?fitMeasures
-#cat(FormatLavaanString(Blocks))
+cat(FormatLavaanString(Blocks))}
 ```
 
 #Generating the four Measurement models
 
 ```{r}
+if (RunTestsBoolean) {
 TestConfigural = GenerateBasicMeasurementModel("Configural",
                               "EffortfulControl",
                               c("W01", "W03", "W05","W07"),
@@ -415,6 +429,7 @@ TestStrict = GenerateBasicMeasurementModel("Strict",
                               "child",
                               4)
 #cat(FormatLavaanString(TestStrong)) #etc.
+}
 ```
 
 # PART 2: Automated Measurment Invariance Tuning
@@ -475,7 +490,9 @@ FitAndExtractIndices <- function(model,
 }
 #test
 #fitMeasures(test,"cfi")
-#FitAndExtractIndices(test,Temperament,T)
+if (RunTestsBoolean) {
+  FitAndExtractIndices(test,Temperament,T)
+}
 ```
 
 ##Compare Two Fit Ojects
@@ -502,32 +519,35 @@ CompareModels <- function(looser_fit, stricter_fit, cfi_threshold = 0.01) {
     
     return(comparison)
 }
+```
 
-#CBlocks = GenerateBasicMeasurementModel("Configural",
-#                              "EffortfulControl",
-#                              c("W01", "W03", "W05","W07"),
-#                              "EC",
-#                              "parent_child_mean",
-#                              "child",
-#                              4)
-#Configtest = FormatLavaanString(CBlocks)
-#
-#WBlocks = GenerateBasicMeasurementModel("Weak",
-#                              "EffortfulControl",
-#                              c("W01", "W03", "W05","W07"),
-#                              "EC",
-#                              "parent_child_mean",
-#                              "child",
-#                              4)
+```{r}
+if (RunTestsBoolean) {
+CBlocks = GenerateBasicMeasurementModel("Configural",
+                              "EffortfulControl",
+                              c("W01", "W03", "W05","W07"),
+                              "EC",
+                              "parent_child_mean",
+                              "child",
+                              4)
+Configtest = FormatLavaanString(CBlocks)
 
-#Weaktest = FormatLavaanString(WBlocks)
+WBlocks = GenerateBasicMeasurementModel("Weak",
+                              "EffortfulControl",
+                              c("W01", "W03", "W05","W07"),
+                              "EC",
+                              "parent_child_mean",
+                              "child",
+                              4)
 
-#CCC = FitAndExtractIndices(Configtest,Temperament,T)
-#WWW = FitAndExtractIndices(Weaktest,Temperament,T)
-#ddd = CompareModels(CCC,WWW)
+Weaktest = FormatLavaanString(WBlocks)
+
+CCC = FitAndExtractIndices(Configtest,Temperament,T)
+WWW = FitAndExtractIndices(Weaktest,Temperament,T)
+ddd = CompareModels(CCC,WWW)
 #CCC
 #ddd
-#standardizedsolution(WWW$fit) |> filter(op == '=~') |> arrange(-est.std)
+standardizedsolution(WWW$fit) |> filter(op == '=~') |> arrange(-est.std)}
 ```
 
 ### Get Highest Loading
@@ -589,44 +609,48 @@ FindHighestConstraintDeviation = function(fit_obj, constrained_fit, freed_constr
         deviation = highest$deviation
     ))
 }
-
-#TestConfigural, TestWeak
-#TestWeak
-#Tcc = FitAndExtractIndices(TestConfigural,Temperament)
-##Tww = FitAndExtractIndices(TestWeak,Temperament)
-#FindHighestConstraintDeviation(Tcc,Tww)
-#standardizedsolution(Tcc$fit) |> 
-#3             filter(op=="=~") |> 
-#             mutate(MeanEst = mean(est.std)) |>
-#3             mutate(MeanDev = abs(MeanEst-est.std)) |>
-#            arrange(-MeanDev)
-  
-#FindHighestConstraintDeviation(FitAndExtractIndices(TestConff$MeasurementModelBlocks[[1]],Temperament),
-#                              FitAndExtractIndices(TestWeakk$MeasurementModelBlocks[[1]],Temperament),
-#                              NULL)
-
-#LLL = FindHighestConstraintDeviation(FitAndExtractIndices(TestConff$MeasurementModelBlocks[[1]],Temperament),
-#                             FitAndExtractIndices(TestWeakk$MeasurementModelBlocks[[1]],Temperament),   #                       NULL)
-#LLL
-
-#tt = FitAndExtractIndices(TestWeakk$MeasurementModelBlocks[[1]],Temperament)
-#3         tt                 
-#standardizedSolution(tt$fit) |> filter(op == '=~') |> filter(!(grepl("W05",lhs) &
-#                                                               grepl(paste0("p_",3,"$"),rhs)))
-#
-#
-#            current_solution <- current_solution |>
-#                filter(!(grepl(constraint$wave, lhs) & 
-#                        grepl(paste0("p_", constraint$parcel, "$"), rhs)))
 ```
 
 ```{r}
-#strsplit(WBlocks$MeasurementBlock, "\n")
-#WBlocks$MeasurementBlock
-#typeof(WBlocks$MeasurementBlock)
-#print(WBlocks$MeasurementBlock)  # Should show multiple lines with [1], [2], etc.
-#print(typeof(WBlocks$MeasurementBlock))  # Shows "character"
-#print(length(WBlocks$MeasurementBlock)) 
+
+if (RunTestsBoolean) {
+  Tcc = FitAndExtractIndices(TestConfigural,Temperament)
+  Tww = FitAndExtractIndices(TestWeak,Temperament)
+#FindHighestConstraintDeviation(Tcc,Tww)
+standardizedsolution(Tcc$fit) |> 
+             filter(op=="=~") |> 
+             mutate(MeanEst = mean(est.std)) |>
+             mutate(MeanDev = abs(MeanEst-est.std)) |>
+            arrange(-MeanDev)
+  
+FindHighestConstraintDeviation(FitAndExtractIndices(TestConff$MeasurementModelBlocks[[1]],Temperament),
+                              FitAndExtractIndices(TestWeakk$MeasurementModelBlocks[[1]],Temperament),
+                              NULL)
+
+LLL = FindHighestConstraintDeviation(FitAndExtractIndices(TestConff$MeasurementModelBlocks[[1]],Temperament),
+                             FitAndExtractIndices(TestWeakk$MeasurementModelBlocks[[1]],Temperament),                      NULL)
+#LLL
+
+tt = FitAndExtractIndices(TestWeakk$MeasurementModelBlocks[[1]],Temperament)
+         tt                 
+standardizedSolution(tt$fit) |> filter(op == '=~') |> filter(!(grepl("W05",lhs) &
+                                                               grepl(paste0("p_",3,"$"),rhs)))
+
+
+            current_solution <- current_solution |>
+                filter(!(grepl(constraint$wave, lhs) & 
+                        grepl(paste0("p_", constraint$parcel, "$"), rhs)))
+}
+```
+
+```{r}
+if (RunTestsBoolean) {
+  strsplit(WBlocks$MeasurementBlock, "\n")
+  WBlocks$MeasurementBlock
+  typeof(WBlocks$MeasurementBlock)
+  print(WBlocks$MeasurementBlock)  # Should show multiple lines with [1], [2], etc.
+  print(typeof(WBlocks$MeasurementBlock))  # Shows "character"
+  print(length(WBlocks$MeasurementBlock)) }
 
 ```
 
@@ -679,6 +703,7 @@ ModifyWeakModel <- function(model_blocks, loading_info, person_prefix) {
     return(modified_blocks)
 }
 
+#to do: set up the boolean here:
 #FindHighestLoading(WWW)
 #wwwww = ModifyWeakModel(WBlocks,FindHighestLoading(WWW),'c')
 #cat(wwwww$MeasurementBlock)
@@ -1395,6 +1420,7 @@ GenerateMIResults = function(RatingType_, Construct_, ModelDirectory, Data_){
 
 ```{r}
 #tests:
+if (RunTestsBoolean) {
 ee =head(ModelDirectory |> 
         select(RatingType, Construct) |> 
         distinct(),10)
@@ -1414,6 +1440,7 @@ tt = GenerateMIResults('parent_child_mean','EffortfulControl',ModelDirectory,Tem
 str(tt)
 str(eee)
 eee$FitTable
+}
 ```
 ## Function to run GenerateMI over all combinations
 
@@ -2071,7 +2098,7 @@ head(Temperament)
 
 #Also: talk to somone about double-checking the code.
 ```
-
+#Parent Personality Data Transformations
 ```{r}
 #First rename: m05_A3 => m_W5_A_p3 etc. 
 ParentPersonality = 
@@ -2575,6 +2602,9 @@ BB = MakeBivariateModel(AA$Person_Temperament,
                    AA$UnivarGCSyntax_Pers)
 CC = do.call(c, BB)
 str(CC)
+```
+
+```{r}
 PrintListAsModel <- function(lst) {
   for (i in seq_along(lst)) {
     nm <- names(lst)[i]
@@ -2641,6 +2671,8 @@ BivariateModelDirectory = BivariateModelDirectory |>
 
 #cat(FlattenListToLavaanString(BivariateModelDirectory$BivariateModelSyntax[[1]]))
 ```
+
+#JOINING DATA
 ```{r}
 all(ZTemperament$FAMID %in% ZParentPersonality$FAMID) #TRUE
 all(ZParentPersonality$FAMID%in% ZTemperament$FAMID ) #TRUE
@@ -2649,6 +2681,7 @@ JoinedData = inner_join(ZTemperament,ZParentPersonality,by='FAMID')
 #ZTemperament$FAMID ~%in% ZParentPersonality$FAMID
 #length(colnames(ZTemperament)) + length(colnames(ZParentPersonality))== length(colnames(JoinedData))-1
 ```
+
 ```{r}
 
 BivariateModelFitObjects = future_apply(BivariateModelDirectory,
@@ -2688,6 +2721,16 @@ save(BivariateModelDirectory,
      CurrentDateString,".RData"))
 
 ```
+
+#Load things here for moderators
+
+```{r}
+
+load("AllBivariateModelsWithStandardizedSolutions_01_06_2025.RData")
+BivariateModelDirectory
+```
+
+
 #Getting table of model fit stats
 
 ```{r}
@@ -3015,4 +3058,711 @@ SlopeSlopeTableWideReordered_for_kable %>%
     )
   ) %>%
   row_spec(0, bold = TRUE)
+```
+
+
+# RQ2 Moderators
+
+## - Child Nativity - 
+```{r}
+head(ZTemperament)
+head(JoinedData)
+BivariateModelDirectory
+
+ModeratorTEST <- lavaan(
+  model = FlattenListToLavaanString(BivariateModelDirectory[[1,"BivariateModelSyntax"]]),
+  data = JoinedData,
+  missing = "fiml",
+  estimator = "MLR",
+  parallel = "multicore",
+  group = "C00Nativity",
+  group.equal = c(
+    "intercepts",
+    "means",
+    "residuals",
+    "residual.covariances",
+    "lv.variances",
+    "lv.covariances",
+    "regressions"),
+  start = "default",
+  control = list(
+    iter.max = 300,
+    em.h1.iter.max = 500)
+)
+summary(ModeratorTEST,std=T)
+2
+```
+
+
+#### Child Nativity in Parallel
+```{r}
+BivariateModelDirectory
+```
+
+##### i. Groups Are Equal
+
+```{r}
+FittedGroupModelEqual_CHILDNATIVITY = future_apply(BivariateModelDirectory, ## change to all children models or vice versa
+    MARGIN = 1,
+    FUN = function(row) {
+        fitobj =  lavaan(
+              model = FlattenListToLavaanString(row[["BivariateModelSyntax"]]),
+              data = JoinedData,
+              missing = "fiml",
+              estimator = "MLR",
+              parallel = "multicore",
+              group = "C00Nativity",
+              group.equal = c(
+                       "intercepts",
+                       "means",
+                       "residuals",
+                       "residual.covariances",
+                       "lv.variances",
+                       "lv.covariances",
+                       "regressions"
+                            ),
+              start = "default",
+              control = list(
+                iter.max = 300,
+                em.h1.iter.max = 500
+                             )
+                        )
+                       },
+    future.seed = TRUE
+    )
+
+save(FittedGroupModelEqual_CHILDNATIVITY, 
+    file = paste0("FittedGroupModelEqual_CHILDNATIVITY",
+          CurrentDateString,
+          ".RData"))
+#load("FittedGroupChildlNativity_wWarnings_EQUAL_7_17_2024.RData")
+```
+##### ii. Groups are unequal
+
+```{r}
+BivariateModelDirectory
+```
+
+```{r}
+FittedGroupModelUNEQUAL_CHILDNATIVITY = future_apply(BivariateModelDirectory, ## change to all children models or vice versa
+    MARGIN = 1,
+    FUN = function(row) {
+        fitobj =  lavaan(
+              model = FlattenListToLavaanString(row[["BivariateModelSyntax"]]),
+              data = JoinedData,
+              missing = "fiml",
+              estimator = "MLR",
+              parallel = "multicore",
+              group = "C00Nativity",
+              group.equal = c(
+                       "intercepts",
+                       "means",
+                       "residuals",
+                       "residual.covariances",
+                       "lv.variances",
+                       "lv.covariances",
+                       "regressions"
+                            ),
+               group.partial = paste0("Child", 
+                                      row["Construct_Temp"],
+                                      "Slope",
+                                      " ~~ ",
+                                      row["RatingType_Pers"],
+                                      row["Construct_Pers"], "Slope", 
+                                      collapse = ""), # This bit frees the slope-slope correlation and nothing else.
+              start = "default",
+              control = list(
+                iter.max = 300,
+                em.h1.iter.max = 500
+                             )
+                        )
+                       },
+    future.seed = TRUE
+    )
+
+save(FittedGroupModelUNEQUAL_CHILDNATIVITY, 
+    file = paste0("FittedGroupModelUNEQUAL_CHILDNATIVITY",
+          CurrentDateString,
+          ".RData"))
+```
+
+```{r}
+#length(FittedGroupModelUNEQUAL_CHILDNATIVITY) == 300
+#length(FittedGroupModelEqual_CHILDNATIVITY) == 300
+#FittedGroupModelUNEQUAL_CHILDNATIVITY[[1]]
+#TESTanova_result <- anova(FittedGroupModelUNEQUAL_CHILDNATIVITY[[1]],
+#                          FittedGroupModelEqual_CHILDNATIVITY[[1]])
+
+
+```
+
+```{r}
+ComparePearsOfPairedModels <- function(model1, model2) {
+  # Check if either model is NULL or not an object of the expected class
+  if (is.null(model1) || is.null(model2)) {
+    return(list(Chisq_diff = NA, Pr_greater_Chisq = NA))
+  } else {
+     anova_result <- anova(model1, model2)
+     return(c(Chisq_diff = anova_result$`Chisq diff`[2], Pr_greater_Chisq = anova_result$`Pr(>Chisq)`[2]))
+  }
+}
+
+ChildNativityResults = future_mapply(ComparePearsOfPairedModels,
+  FittedGroupModelEqual_CHILDNATIVITY,
+  FittedGroupModelUNEQUAL_CHILDNATIVITY,
+  SIMPLIFY = FALSE
+)
+
+BivariateModelDirectory$NativityModerator_Chisq_Diff <- sapply(ChildNativityResults , FUN = {
+  function(x) x[["Chisq_diff"]]
+})
+BivariateModelDirectory$NativityModerator_Chisq_Diff_PVALUE <- sapply(ChildNativityResults , FUN = {
+  function(x) x[["Pr_greater_Chisq"]]
+})
+````
+#### Kabling
+```{r}
+BivariateModelDirectory$NativityGroupsUnequalFitObjs = FittedGroupModelUNEQUAL_CHILDNATIVITY
+
+
+www = BivariateModelDirectory |> 
+  filter(NativityModerator_Chisq_Diff_PVALUE<.05) 
+www[c(1,1), ] # "give me row with index 1 twice
+www
+```
+
+```{r}
+
+save( BivariateModelDirectory,
+      file=paste0("BivariateModelDirectoryWithNativityStatus",CurrentDateString,".RData"))
+
+load("BivariateModelDirectoryWithNativityStatus01_07_2025.RData")
+
+```
+
+```{r}
+ProcessUnequalModel <- function(fit_obj) {
+  stdsol = standardizedSolution(fit_obj)
+  filtered_ss = stdsol |>
+    filter(
+      op == "~~",
+      grepl("Slope", lhs),
+      grepl("Slope", rhs),
+      !is.na(pvalue)
+    )
+  
+  return(filtered_ss)
+}
+
+NativityTableBase = BivariateModelDirectory |> 
+  filter(NativityModerator_Chisq_Diff_PVALUE < .05) |>
+  mutate(
+    ProcessedResults = map(NativityGroupsUnequalFitObjs, ProcessUnequalModel)
+  ) |>
+  unnest(ProcessedResults) |>
+  select(
+    RatingType_Temp,
+    Construct_Temp,
+    RatingType_Pers,
+    Construct_Pers,
+    NativityModerator_Chisq_Diff,
+    NativityModerator_Chisq_Diff_PVALUE,
+    group,
+    est.std,
+    se,
+    pvalue,
+    ci.lower,
+    ci.upper)
+
+NativityTableBase = NativityTableBase |>select(
+    RatingType_Temp,
+    Construct_Temp,
+    RatingType_Pers,
+    Construct_Pers,
+    NativityModerator_Chisq_Diff,
+    NativityModerator_Chisq_Diff_PVALUE,
+    group,
+    est.std,
+    se,
+    pvalue,
+    ci.lower,
+    ci.upper)  |>
+  mutate(group = case_when(
+    group == 1 ~ "Born in US",
+    group == 2 ~ "Born in Mexico"
+  )) |>  mutate_if(is.numeric, round, digits = 2)  |>    mutate(RatingType_Temp = case_when(
+    RatingType_Temp == 'parent_child_mean' ~ 'Parent-Child Composite',
+    RatingType_Temp== 'child_mean' ~ 'Child Self Rating',
+    RatingType_Temp == 'mom_dad_mean' ~ 'Parental Observer Rating'
+  ))|>
+  mutate(Construct_Temp = case_when(
+    Construct_Temp == 'EffortfulControl' ~ 'Effortful Control',
+    Construct_Temp == 'Activation' ~ 'Activation Control',
+    Construct_Temp == 'Attentional' ~ 'Attentional Control',
+    Construct_Temp == 'Inhibitory' ~ 'Inhibitory Control',
+    Construct_Temp == 'NegativeEmotionality' ~ 'Negative Emotionality',
+    Construct_Temp == 'DepressedM' ~ 'Depressed Mood',
+    Construct_Temp == 'Fear' ~ 'Fear',
+    Construct_Temp == 'Frustration' ~ 'Frustration',
+    Construct_Temp == 'Surgency' ~ 'Surgency',
+    Construct_Temp == 'Affiliation' ~ 'Affiliation',
+    .default = Construct_Temp
+  ))
+
+RowIndicesForhighlighting = seq(1,  nrow(NativityTableBase), by = 4) 
+RowIndicesForhighlighting  = c(rbind(RowIndicesForhighlighting ,RowIndicesForhighlighting +1))
+
+NativityTableBase |> select(-se) |> rename("Temperament Rating Type" = RatingType_Temp,
+                            "Temperament Construct" = Construct_Temp,
+                             "Parent" = RatingType_Pers,
+                             "Parent Personality Domain" = Construct_Pers,
+                             "Group" =  group,
+                           "Standard Est." =  est.std,
+                           "p-value" =  pvalue,
+                           "Lower CI" =  ci.lower,
+                            "Upper CI" = ci.upper) |> 
+                            select(-NativityModerator_Chisq_Diff_PVALUE,
+                            -NativityModerator_Chisq_Diff) |>
+                      kable("html", escape = FALSE) |>
+                      kable_styling(full_width = FALSE, font_size = 12)|>
+                        column_spec(6:9, bold = ifelse(NativityTableBase$pvalue < 0.05, TRUE, FALSE)) |>
+                           row_spec(RowIndicesForhighlighting, background = "#f5f5f5") |>
+                           row_spec(0, background = "white", bold = TRUE) 
+
+
+```
+## - Child Gender - 
+```{r}
+head(JoinedData)
+head(BivariateModelDirectory)
+BMS = BivariateModelDirectory[['BivariateModelSyntax']]
+2
+```
+
+### i. Groups are Equal
+```{r}
+FittedGroupModelEqual_CHILDGENDER = future_lapply(BMS,
+   # MARGIN = 1,
+    FUN = function(row) {
+        fitobj =  lavaan(
+              model = FlattenListToLavaanString(row),
+              data = JoinedData,
+              missing = "fiml",
+              estimator = "MLR",
+              parallel = "multicore",
+              group = "C00Gender",
+              group.equal = c(
+                       "intercepts",
+                       "means",
+                       "residuals",
+                       "residual.covariances",
+                       "lv.variances",
+                       "lv.covariances",
+                       "regressions"
+                            ),
+              start = "default",
+              control = list(
+                iter.max = 300,
+                em.h1.iter.max = 500
+                             )
+                        )
+                       },
+    future.seed = TRUE
+    ) 
+
+save(FittedGroupModelEqual_CHILDGENDER , 
+    file = paste0("FittedGroupModelEqual_CHILDGENDER",
+          CurrentDateString,
+          ".RData"))
+#load("FittedGroupChildlNativity_wWarnings_EQUAL_7_17_2024.RData")
+
+#run this code to clear out each workers' memory , for some reason that doesn't happen automatically. 
+availableCores()
+plan(multisession, workers = availableCores() - 1)
+nbrOfWorkers()
+```
+
+ii. Groups are UnEqual
+```{r}
+BMS2 = BivariateModelDirectory[c('BivariateModelSyntax','Construct_Temp','RatingType_Pers','Construct_Pers')]
+FittedGroupModelUNEQUAL_CHILDGENDER = future_apply(BMS2,
+    MARGIN = 1,
+    FUN = function(row) {
+        fitobj =  lavaan(
+              model = FlattenListToLavaanString(row[["BivariateModelSyntax"]]),
+              data = JoinedData,
+              missing = "fiml",
+              estimator = "MLR",
+              parallel = "multicore",
+              group = "C00Gender",
+              group.equal = c(
+                       "intercepts",
+                       "means",
+                       "residuals",
+                       "residual.covariances",
+                       "lv.variances",
+                       "lv.covariances",
+                       "regressions"
+                            ),
+               group.partial = paste0("Child", 
+                                      row["Construct_Temp"],
+                                      "Slope",
+                                      " ~~ ",
+                                      row["RatingType_Pers"],
+                                      row["Construct_Pers"], "Slope", 
+                                      collapse = ""), # This bit frees the slope-slope correlation and nothing else.
+              start = "default",
+              control = list(
+                iter.max = 300,
+                em.h1.iter.max = 500
+                             )
+                        )
+                       },
+    future.seed = TRUE
+    )
+
+save(FittedGroupModelUNEQUAL_CHILDGENDER, 
+    file = paste0("FittedGroupModelUNEQUAL_CHILDGENDER",
+          CurrentDateString,
+          ".RData"))
+```
+
+```{r}
+
+ChildGenderResults = future_mapply(ComparePearsOfPairedModels,
+  FittedGroupModelEqual_CHILDGENDER,
+  FittedGroupModelUNEQUAL_CHILDGENDER,
+  SIMPLIFY = FALSE
+)
+
+BivariateModelDirectory$GenderModerator_Chisq_Diff <- sapply(ChildGenderResults, FUN = {
+  function(x) x[["Chisq_diff"]]
+})
+BivariateModelDirectory$GenderModerator_Chisq_Diff_PVALUE <- sapply(ChildGenderResults, FUN = {
+  function(x) x[["Pr_greater_Chisq"]]
+})
+
+BivariateModelDirectory$GenderGroupsUnequalFitObjs = FittedGroupModelUNEQUAL_CHILDGENDER
+```
+
+```{r}
+save( BivariateModelDirectory,
+      file=paste0("BivariateModelDirectoryWithGenderAndNativityStatus",CurrentDateString,".RData"))
+```
+
+## Kabling
+
+```{r}
+GenderTableBase = BivariateModelDirectory |> 
+  filter(GenderModerator_Chisq_Diff_PVALUE < .05) |>
+  mutate(
+    ProcessedResults = map(GenderGroupsUnequalFitObjs, ProcessUnequalModel)
+  ) |>
+  unnest(ProcessedResults) |>
+  select(
+    RatingType_Temp,
+    Construct_Temp,
+    RatingType_Pers,
+    Construct_Pers,
+    GenderModerator_Chisq_Diff,
+    GenderModerator_Chisq_Diff_PVALUE,
+    group,
+    est.std,
+    se,
+    pvalue,
+    ci.lower,
+    ci.upper)
+
+GenderTableBase = GenderTableBase |>select(
+    RatingType_Temp,
+    Construct_Temp,
+    RatingType_Pers,
+    Construct_Pers,
+    GenderModerator_Chisq_Diff,
+    GenderModerator_Chisq_Diff_PVALUE,
+    group,
+    est.std,
+    se,
+    pvalue,
+    ci.lower,
+    ci.upper)  |>
+  mutate(group = case_when(
+    group == 1 ~ "Male",
+    group == 2 ~ "Female"
+  )) |>  mutate_if(is.numeric, round, digits = 2)  |>    mutate(RatingType_Temp = case_when(
+    RatingType_Temp == 'parent_child_mean' ~ 'Parent-Child Composite',
+    RatingType_Temp== 'child_mean' ~ 'Child Self Rating',
+    RatingType_Temp == 'mom_dad_mean' ~ 'Parental Observer Rating'
+  ))|>
+  mutate(Construct_Temp = case_when(
+    Construct_Temp == 'EffortfulControl' ~ 'Effortful Control',
+    Construct_Temp == 'Activation' ~ 'Activation Control',
+    Construct_Temp == 'Attentional' ~ 'Attentional Control',
+    Construct_Temp == 'Inhibitory' ~ 'Inhibitory Control',
+    Construct_Temp == 'NegativeEmotionality' ~ 'Negative Emotionality',
+    Construct_Temp == 'DepressedM' ~ 'Depressed Mood',
+    Construct_Temp == 'Fear' ~ 'Fear',
+    Construct_Temp == 'Frustration' ~ 'Frustration',
+    Construct_Temp == 'Surgency' ~ 'Surgency',
+    Construct_Temp == 'Affiliation' ~ 'Affiliation',
+    .default = Construct_Temp
+  ))
+GenderTableBase
+```
+```{r}
+
+RowIndicesForhighlighting = seq(1,  nrow(GenderTableBase), by = 4) 
+RowIndicesForhighlighting  = c(rbind(RowIndicesForhighlighting,
+                                     RowIndicesForhighlighting +1))
+
+GenderTableBase |> select(-se) |> rename("Temperament Rating Type" = RatingType_Temp,
+                            "Temperament Construct" = Construct_Temp,
+                             "Parent" = RatingType_Pers,
+                             "Parent Personality Domain" = Construct_Pers,
+                             "Group" =  group,
+                           "Standard Est." =  est.std,
+                           "p-value" =  pvalue,
+                           "Lower CI" =  ci.lower,
+                            "Upper CI" = ci.upper) |> 
+                            select(-GenderModerator_Chisq_Diff_PVALUE,
+                            -GenderModerator_Chisq_Diff) |>
+                      kable("html", escape = FALSE) |>
+                      kable_styling(full_width = FALSE, font_size = 12)|>
+                        column_spec(6:9, bold = ifelse(GenderTableBase$pvalue < 0.05, TRUE, FALSE)) |>
+                           row_spec(RowIndicesForhighlighting, background = "#f5f5f5") |>
+                           row_spec(0, background = "white", bold = TRUE)
+```
+
+# - Moderation by Parental Age - 
+
+```{r}
+
+ParentAgeData = read_spss("../../CFP_DATA/Evan Warfel Age and Nativity Data (2-20-24).sav")
+
+MeanAges = ParentAgeData |> filter(Gender==1,
+                                   PID!=10) |> select(contains('age')) |> summarise(across(everything(), mean, na.rm = TRUE))
+
+ElapsedTimeByWave = MeanAges - MeanAges$w01age
+
+MomAges = ParentAgeData |> filter(Gender==1,
+                                  PID!=10) |> select(FAMID,PID,
+                                                      ends_with('age'))
+
+```
+#need to infer the W1 age for all parents, even if they only started at wave 2, or 3
+```{r}
+
+InferredW1Ages = ParentAgeData |> filter(PID!=10) |>
+  rowwise() |>
+  mutate(
+    # First get all age values - using unlist() to ensure we get a vector
+    age_vals = list(unlist(c_across(contains("age")))),
+    
+    # Get earliest wave index
+    earliest_wave_index = which(!is.na(unlist(age_vals)))[1],
+    
+    # Get the actual age value at that index
+    earliest_wave_age = if(!is.na(earliest_wave_index)) unlist(age_vals)[earliest_wave_index] else NA_real_,
+    
+    # Now calculate the inferred age
+    inferred_w01age = if(!is.na(earliest_wave_age) & !is.na(earliest_wave_index)) {
+      as.numeric(earliest_wave_age - ElapsedTimeByWave[earliest_wave_index])
+    } else {
+      NA_real_
+    }
+  ) |>
+  ungroup() |> select(FAMID,PID,Gender,inferred_w01age)
+
+InferredMomAges = InferredW1Ages |> filter(Gender==1)
+InferredDadAges = InferredW1Ages |> filter(Gender==2)
+
+InferredMomAges = InferredMomAges |> rename("InferredMomAgeW1" = inferred_w01age)
+InferredDadAges = InferredDadAges |> rename("InferredDadAgeW1" = inferred_w01age)
+table(InferredMomAges$PID)
+table(InferredDadAges$PID)
+InferredMomAges
+InferredDadAges
+
+AggregatedParentAges <- InferredMomAges |>
+  group_by(FAMID) |>
+  summarize(
+    MeanMomAgeW1 = mean(InferredMomAgeW1, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  full_join(
+    InferredDadAges |>
+      group_by(FAMID) |>
+      summarize(
+        MeanDadAgeW1 = mean(InferredDadAgeW1, na.rm = TRUE),
+        .groups = "drop"
+      ),
+    by = "FAMID"
+  )
+AggregatedParentAges
+```
+
+```{r}
+head(BivariateModelDirectory)
+```
+#loading the Bivariate Fit Objects
+
+```{r}
+load("FittedBivariateModelsObjects_01_06_2025.RData")
+```
+```{r}
+Test = BivariateModelFitObjects[[1]]
+
+TestPredictedValues <- lavPredict(Test, type = "lv")
+TestPredictedValues <- as.data.frame(TestPredictedValues)
+Testslope_columns <- grep("Slope", names(TestPredictedValues), value = TRUE)
+Testslope_columns 
+TestLeftSlopeColumn <- grep("Child.*Slope", names(TestPredictedValues), value = TRUE)
+TestLeftSlopeColumn 
+TestRightSlopeColumn <- grep("Mom.*Slope|Dad.*Slope", names(TestPredictedValues), value = TRUE)
+TestPredictedValues
+head(BivariateModelDirectory)
+nrow(JoinedData)
+```
+
+
+
+
+```{r}
+AllLatentSlopeInteractionWithParentAge <- future_lapply(seq_len(length(BivariateModelFitObjects)),
+  function(i) {
+    # Get the FitObj and RatingType for the current iteration
+    FitObj <- BivariateModelFitObjects[[i]]
+    RatingType <- BivariateModelDirectory[i, 'RatingType_Temp']
+    
+    # Get latent slope factor scores
+    PredictedValues <- lavPredict(FitObj, type = "lv")
+    PredictedValues <- as.data.frame(PredictedValues)
+    PredictedValues$FAMID <- JoinedData$FAMID
+    
+    # Identify slope columns
+    LeftSlopeColumn <- grep("Child.*Slope", names(PredictedValues), value = TRUE)
+    RightSlopeColumn <- grep("Mom.*Slope|Dad.*Slope", names(PredictedValues), value = TRUE)
+    
+    # Dynamically switch between moms and dads
+    if (grepl("Mom", RightSlopeColumn[1])) {
+      # Join with mom ages and set the parent string
+      PredictedValues <- left_join(PredictedValues, InferredMomAges, by = "FAMID")
+      ParentString <- "InferredMomAgeW1"
+    } else if (grepl("Dad", RightSlopeColumn[1])) {
+      # Join with dad ages and set the parent string
+      PredictedValues <- left_join(PredictedValues, InferredDadAges, by = "FAMID")
+      ParentString <- "InferredDadAgeW1"
+    }
+    
+    # Define the moderation model
+    ParentAgeModerationModel <- paste(
+      LeftSlopeColumn, "~", RightSlopeColumn, "+", ParentString, "+", paste0(RightSlopeColumn, ":", ParentString),
+      sep = " "
+    )
+    
+    # Fit the model
+    PAModFit1 <- sem(
+      ParentAgeModerationModel,
+      data = PredictedValues,
+      missing = "fiml",
+      estimator = "MLR",
+      parallel = "multicore",
+      start = "default"
+    )
+    
+    # Extract standardized solution
+    StdSol_PA <- standardizedSolution(PAModFit1)
+    Parent_Ages_SlopeSlopeInteraction1 <- StdSol_PA |>
+      filter(
+        op == "~",
+        lhs == LeftSlopeColumn,
+        str_detect(rhs, "Slope:")
+      ) |>
+      select(-z) |>
+      mutate(
+        call = ParentAgeModerationModel,
+        RatingType = RatingType # Add RatingType as a column
+      )
+    
+    return(Parent_Ages_SlopeSlopeInteraction1)
+  },
+  future.seed = TRUE
+)
+
+```
+
+
+```{r}
+
+AllParentAgeInteractions <- bind_rows(AllLatentSlopeInteractionWithParentAge )
+head(AllParentAgeInteractions)
+write.csv(AllParentAgeInteractions, paste0("AllModels_InteractionWithINFERREDParentAges",CurrentDateString,".csv"))
+```
+
+```{r}
+AllParentAgeInteractions  = AllParentAgeInteractions |> filter(pvalue<.05)  |> 
+                                    mutate(truncatedRHS = str_extract(rhs, "^[^:]+") ) |> 
+                                          select(RatingType,
+                                                 lhs,
+                                                  truncatedRHS,
+                                                 est.std,
+                                                 se,
+                                                 pvalue,
+                                                 ci.lower,
+                                                 ci.upper,
+                                               )
+
+AllParentAgeInteractions = AllParentAgeInteractions |> 
+  mutate(RatingType = unlist(RatingType))
+```
+
+
+```{r}
+extract_dyad_domain <- function(column) {
+  dyad <- str_extract(column, "Child|Mom|Dad")
+  domain <- str_extract(column, "Extraversion|Agreeableness|Conscientiousness|Neuroticism|Openness|EffortfulControl|Activation|Inhibitory|Affiliation|Surgency|Attentional|Fear")
+  return(list(dyad = dyad, domain = domain))
+}
+
+AgeInteractionTable = AllParentAgeInteractions |>   mutate_if(is.numeric, round, digits = 2) |> 
+  rowwise() |> 
+  mutate(
+    Dyad1 = extract_dyad_domain(lhs)$dyad,
+    Domain1 = extract_dyad_domain(lhs)$domain,
+    Parent = extract_dyad_domain(truncatedRHS)$dyad,
+    Domain2 = extract_dyad_domain(truncatedRHS)$domain,
+    CI = paste0("[", ci.lower, ", ", ci.upper, "]")
+  ) %>%
+  ungroup()
+AgeInteractionTable 
+
+BaseAgeInteractionTable  = AgeInteractionTable |> select(RatingType,Domain1,Parent,Domain2,est.std,pvalue,CI) |> 
+    mutate(RatingType= case_when(
+    RatingType== 'parent_child_mean' ~ 'Parent-Child Composite',
+    RatingType== 'child_mean' ~ 'Child Self Rating',
+    RatingType == 'mom_dad_mean' ~ 'Parental Observer Rating'
+  ))|>
+  mutate(Domain1 = case_when(
+    Domain1 == 'EffortfulControl' ~ 'Effortful Control',
+    Domain1 == 'Activation' ~ 'Activation Control',
+    Domain1 == 'Attentional' ~ 'Attentional Control',
+    Domain1 == 'Inhibitory' ~ 'Inhibitory Control',
+    Domain1 == 'NegativeEmotionality' ~ 'Negative Emotionality',
+    Domain1 == 'DepressedM' ~ 'Depressed Mood',
+    Domain1 == 'Fear' ~ 'Fear',
+    Domain1 == 'Frustration' ~ 'Frustration',
+    Domain1 == 'Surgency' ~ 'Surgency',
+    Domain1 == 'Affiliation' ~ 'Affiliation',
+    .default = Domain1
+  )) 
+```
+
+```{r}
+BaseAgeInteractionTable |> rename("Temperament Rating Type" = RatingType,
+                            "Temperament Construct" = Domain1,
+                             "Parent Personality Domain" = Domain2,
+                           "Standard Est." =  est.std,
+                           "p-value" =  pvalue) |>
+                      kable("html", escape = FALSE) |>
+                      kable_styling(full_width = FALSE, font_size = 12)
 ```
