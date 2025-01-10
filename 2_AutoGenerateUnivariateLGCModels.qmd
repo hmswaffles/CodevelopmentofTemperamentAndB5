@@ -3062,6 +3062,7 @@ SlopeSlopeTableWideReordered_for_kable %>%
 
 
 # RQ2 Moderators
+Fair warning: at certain points the code joins two large lists of pairs of model fit objects (600+600=1200 fit objects in total) for each categorical moderator. One should attend carefully the RAM, etc. Refreshing / re-running the plan(Multisession) bit might be needed as well. 
 
 ## - Child Nativity - 
 ```{r}
