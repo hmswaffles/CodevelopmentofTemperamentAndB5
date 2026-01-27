@@ -3,8 +3,11 @@
 .Rhistory
 *.RData
 .Ruserdata
+*.Rapp.history
 .DS_Store
 *.Rproj
 Data/
 *.csv
 *.Rhistory
+*.xlsx
+*.txt

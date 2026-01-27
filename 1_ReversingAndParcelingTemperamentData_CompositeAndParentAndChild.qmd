@@ -18,6 +18,10 @@ format:
     self-contained: true
 ---
 
+#Read me first! Hello Hailey and Jeff! Here is a new script, one that should be easier to get started on. I've kept the comments in below. Your job is to figure out what each bit of code in this script does.
+
+A few hints and tips: 0. First and foremost, try things out. Run the code, see what happens. Remember that 1. this script contains string manipulation code known as Regex. Please skip this for now. sub("\_0(.\*)", "\_W\\1", .))
+
 #Housekeeping
 
 ```{r}
@@ -49,11 +53,15 @@ nbrOfWorkers()
 ```{r}
 setwd("/Users/evan/Dropbox/Academia/Projects/ParentChildCoDevelopment/CoDevOfTemperament/Analyses_CodeAndData")
 df = haven::read_sav("./Data/Evan Temperament and Big Five Codevelopment (11-23-24).sav")
+head(df)
+sdf  = sample(head(df |> select(-FAMID),30))
+sdf$FAMID = c(1:30)
+sdf
 ```
 
 ```{r}
 
-EATQC = df |> select(contains("eat"))
+EATQC = sdf |> select(contains("eat"))
 colnames(EATQC) = tolower(colnames(EATQC)) #fixes some of the mother and child columns in Wave 3 whose names have upper-cased letters
 colnames(EATQC)
 #colnames(EATQC)
@@ -70,6 +78,7 @@ summary(EATQC_UL) #Data has already been cleaned for NAs
 ```{r}
 EATQC$FAMID = df$FAMID
 ```
+
 # Item Reversals
 
 ## Item descriptives
@@ -167,96 +176,97 @@ Negative Emotionality \### Fear - 32, 35, 40, 46, 51, 57 Frustration - 25, 36, 4
 Positive Emotionality \### Surgency (age 10) - 3, 19R, 28R, 42, 48, 52 Surgency (age 12-16) - 3, 19R, 28R, 42, 48, 52, 65, 66, 67, 68R, 69, 70, 71, 72 Affiliation - 17, 27, 31, 44, 54
 
 ```{r}
-personroles <- c('c', 'm','d')
-waves <- c('01', '03', '05', '07')
-EC_Items<- c("7r", "18r", "30", "39", "49r","1", "34R", "38R"," 41","59", "61R","10R","14", "26R"," 43","63")  
-COMBOS =expand.grid(prefix = personroles, 
-                        wave = waves,
-                        stringsAsFactors = FALSE)
+#this part needs to be debugged
+#personroles <- c('c', 'm','d')
+#waves <- c('01', '03', '05', '07')
+##EC_Items<- c("7r", "18r", "30", "39", "49r","1", "34R", "38R"," 41","59", "61R","10R","14", "26R"," 43","63")  
+#COMBOS =expand.grid(prefix = personroles, 
+#                        wave = waves,
+#                        stringsAsFactors = FALSE)
 
-result_list <- list()
+#result_list <- list()
 
-compute_descriptive_stats <- function(df, personroles, waves, EC_Items, NumberOfFacets) {
-  
-  # Create combinations of person roles and waves
-  COMBOS <- expand.grid(prefix = personroles, wave = waves, stringsAsFactors = FALSE)
-  
-  # Create a list to store results
-  result_list <- list()
-  
-  # Iterate over each combination of person role and wave
-  for(i in 1:nrow(COMBOS)) {
-    # Extract prefix and wave
-    prefix <- COMBOS$prefix[i]
-    wave <- COMBOS$wave[i]
-    
-    # Create the item prefix for filtering columns
-    item_prefix <- paste0(prefix, wave, ifelse(prefix == "c", "eatq", "eatc"))
-    
-    # Filter columns that match the EC items for the current person-wave combination
-    EC_Cols <- paste0(item_prefix, EC_Items)
-    existing_cols <- EC_Cols[EC_Cols %in% names(df)]
-    
-    # Skip if there's no valid data (either no rows or no columns)
-    if (length(existing_cols) == 0) {
-      next
-    }
-    
-    subset_data <- df %>%
-      select(all_of(existing_cols)) # %>%
-      #na.omit() # Remove rows with NAs
-    
-    # Skip if there are no valid rows after omitting NAs
-    if (nrow(subset_data) == 0) {
-      next
-    }
-    
-    # Descriptive statistics, immediately convert to data frame
-    descriptives <- as.data.frame(describe(subset_data)) %>%
-      rownames_to_column(var = "item")
-    
-    # Omega total (check if there are at least 3 items for omega calculation)
-    omega_total <- if (ncol(subset_data) >= 3) {
-      omega(subset_data,nfactors = NumberOfFacets, check.keys=FALSE)$omega.tot
-    } else {
-      NA
-    }
-    
-    # Cronbach's alpha
-    alpha_reliability <- if (ncol(subset_data) >= 2) {
-      alpha(subset_data,check.keys=FALSE)$total$raw_alpha
-    } else {
-      NA
-    }
-    
-    # Item-total correlations
-    item_total_cor <- if (ncol(subset_data) >= 2) {
-      apply(subset_data, 2, function(x) cor(x, rowSums(subset_data), use = "complete.obs"))
-    } else {
-      rep(NA, ncol(subset_data))
-    }
-    
-    # Add omega, alpha, item-total correlations, and person_wave info to descriptives data frame
-    descriptives <- descriptives %>%
-      mutate(
-        omega_total = omega_total,
-        alpha_reliability = alpha_reliability,
-        item_total_cor = item_total_cor,
-        person_wave = paste0(prefix, wave)
-      )
-    
-    # Add to results list
-    result_list[[paste0(prefix, wave)]] <- descriptives
-  }
-  
-  # Combine the list of data frames into one data frame
-  combined_results <- bind_rows(result_list)
-  
-  return(combined_results)
-}
+#compute_descriptive_stats <- function(df, personroles, waves, EC_Items, NumberOfFacets) {
+#  
+#  # Create combinations of person roles and waves
+#  COMBOS <- expand.grid(prefix = personroles, wave = waves, stringsAsFactors = FALSE)
+#  
+#  # Create a list to store results
+#  result_list <- list()
+#  
+#  # Iterate over each combination of person role and wave
+#  for(i in 1:nrow(COMBOS)) {
+#    # Extract prefix and wave
+#    prefix <- COMBOS$prefix[i]
+#    wave <- COMBOS$wave[i]
+#    
+#    # Create the item prefix for filtering columns
+#    item_prefix <- paste0(prefix, wave, ifelse(prefix == "c", "eatq", "eatc"))
+#   
+#    # Filter columns that match the EC items for the current person-wave combination
+#    EC_Cols <- paste0(item_prefix, EC_Items)
+#    existing_cols <- EC_Cols[EC_Cols %in% names(df)]
+#    
+#    # Skip if there's no valid data (either no rows or no columns)
+#    if (length(existing_cols) == 0) {
+#      next
+#    }
+#    
+#    subset_data <- df %>%
+#      select(all_of(existing_cols)) # %>%
+#      #na.omit() # Remove rows with NAs
+#    
+#    # Skip if there are no valid rows after omitting NAs
+#    if (nrow(subset_data) == 0) {
+#      next
+#    }
+#    
+#    # Descriptive statistics, immediately convert to data frame
+#    descriptives <- as.data.frame(describe(subset_data)) %>%
+#      rownames_to_column(var = "item")
+#    
+#    # Omega total (check if there are at least 3 items for omega calculation)
+#    omega_total <- if (ncol(subset_data) >= 3) {
+#      omega(subset_data,nfactors = NumberOfFacets, check.keys=FALSE)$omega.tot
+#    } else {
+#      NA
+#    }
+#    
+#    # Cronbach's alpha
+#    alpha_reliability <- if (ncol(subset_data) >= 2) {
+#      alpha(subset_data,check.keys=FALSE)$total$raw_alpha
+#    } else {
+#      NA
+#    }
+#    
+#    # Item-total correlations
+#    item_total_cor <- if (ncol(subset_data) >= 2) {
+#      apply(subset_data, 2, function(x) cor(x, rowSums(subset_data), use = "complete.obs"))
+#   } else {
+#      rep(NA, ncol(subset_data))
+#    }
+#    
+#    # Add omega, alpha, item-total correlations, and person_wave info to descriptives data frame
+#    descriptives <- descriptives %>%
+#      mutate(
+#        omega_total = omega_total,
+#        alpha_reliability = alpha_reliability,
+#        item_total_cor = item_total_cor,
+#        person_wave = paste0(prefix, wave)
+#      )
+#    
+#3    # Add to results list
+#    result_list[[paste0(prefix, wave)]] <- descriptives
+#  }
+#  
+#  # Combine the list of data frames into one data frame
+#  combined_results <- bind_rows(result_list)
+#  
+#  return(combined_results)
+#}
 
-combined_results <- compute_descriptive_stats(EATQC, personroles, waves, EC_Items,3)
-combined_results |> filter(item %in% c("c01eatq49r","d05eatc18r","m07eatc18r","d07eatc18r"))
+#combined_results <- compute_descriptive_stats(EATQC, personroles, waves, EC_Items,3)
+#combined_results |> filter(item %in% c("c01eatq49r","d05eatc18r","m07eatc18r","d07eatc18r"))
 ```
 
 # Creating Parcels
@@ -335,7 +345,19 @@ parcel_vars <- list(
   DepressedM_parcel2 = c("11","37"),
   DepressedM_parcel3 = c("20","55"),
   
-  ###
+  #in addition, we treat aggression and shyness as facets just not "of" NEM
+  
+  Aggression_parcel1 = c("5", "22"),
+  Aggression_parcel2 = c("9","50"),
+  Aggression_parcel3 = c("13","58"),
+  
+ # Shyness_parcel1 = c("8", "15", "45", "53r"),
+  Shyness_parcel1  = c("8","53r"),
+  Shyness_parcel2 = "15", #this is following Lawson et al. 
+  Shyness_parcel3 = "45",
+  
+  
+
   #At age 10, the Surgency scale included the 6 items from the short version of the EATQ-R.
   # Because of low reliability of the 6-item scale at age 10, eight items were added from the full-length version of the EATQ-R Surgency scale at ages     12, 14, and 16.
   # Affiliation assesses the desire for warmth and closeness with others. Prior work has found that Surgency and Affiliation do not form a coherent super-ordinate factor (Lawson et al., 2021; Snyder et al., 2015), and thus we will treat them as separate facets. 
@@ -363,23 +385,37 @@ ParcelCombinations <- expand.grid(
 ParcelCombinations
 ```
 
+```{r}
+parcel_vars
+```
+
 ## Computing Parcels
 
 ```{r}
 
 compute_row_means <- function(wave, parcel) {
+  #!!!this is applied on a per-wave, per-parcel basis!!!
+  
   var_codes <- parcel_vars[[parcel]]
 
   # Construct variable names for child, mother, and father
-  vars_c <- paste0("c", wave, "eatq", var_codes)
-  vars_m <- paste0("m", wave, "eatc", var_codes)
-  vars_d <- paste0("d", wave, "eatc", var_codes)
+  vars_c = paste0("c", wave, "eatq", var_codes)
+  vars_m = paste0("m", wave, "eatc", var_codes)
+  vars_d = paste0("d", wave, "eatc", var_codes)
 
   # Check which variables exist in EATQC
   existing_c <- intersect(vars_c, names(EATQC))
   existing_m <- intersect(vars_m, names(EATQC))
   existing_d <- intersect(vars_d, names(EATQC))
 
+  
+  #print(existing_c)
+  #print(existing_m)
+  #print(existing_d)
+  
+  #print(EATQC[existing_c])
+  #print(EATQC[existing_m])
+  #print(EATQC[existing_d])
   # Compute composites
 
   # 1) Parent + Child mean
@@ -413,6 +449,9 @@ compute_row_means <- function(wave, parcel) {
     print("D:" + vars_d)
     NA
   }
+  
+  #4: Mom only!
+  mom_only = rowMeans(EATQC[existing_m],na.rm=TRUE)
 
   # Return all in a single tibble
   tibble(
@@ -421,12 +460,12 @@ compute_row_means <- function(wave, parcel) {
     parcel = parcel,
     parent_child_mean = parent_child_mean,
     child_mean = child_mean,
-    mom_dad_mean = mom_dad_mean
+    mom_dad_mean = mom_dad_mean,
+    mom_only = mom_only
   )
 }
 
 ```
-
 
 ```{r}
 compute_row_means("01",'EC_parcel1') |> filter(FAMID==5012) #2.875, 3,   2.75 
@@ -437,31 +476,37 @@ compute_row_means("05",'EC_parcel3') |> filter(FAMID==5014) #2.75	2.25	3.25
 #dat |> filter(famid==5014) |> select(ec05_cmpar3) =>      2.75	
 compute_row_means("05",'EC_parcel3') |> filter(FAMID==5276) #3.375	3.5	3.25
 #dat |> filter(famid==5276) |> select(ec05_cmpar3) =>    3.375
+compute_row_means("07",'EC_parcel1') |> filter(FAMID==5276) 
+#run this to verify that everyting is working properly: Dads aren't present for every family, so only in a subset do we get differentiation between
+#mom_only and mom_dad_mean
+compute_row_means("07",'EC_parcel1') |> filter(FAMID==5031) 
 ```
 
 ```{r}
 
-Result <- pmap_dfr(
+Result <- pmap_dfr( #apply to each parcel + wave combination the function compute_row_means
   list(wave = ParcelCombinations$wave, parcel = ParcelCombinations$parcel),
   compute_row_means
 )
 
-
 Result
 ```
 
-
 ```{r}
-Result |> filter(FAMID==5057,
-                 wave=="07",
-                 parcel == "EC_parcel2")
-dat |> filter(famid==5057) |> select(ec07_cmpar2) 
+#this should be all nans 
+#df |>  filter(FAMID==5057) |>  select(FAMID,contains("07")) |> select(FAMID,where(~!is.na(.)))
+
+
+#Result |> filter(FAMID==5057,
+#                 wave=="07",
+#                 parcel == "EC_parcel2")
+#dat |> filter(famid==5057) |> select(ec07_cmpar2) 
 #Nan in both
 
-Result |> filter(FAMID==5012,
-                 wave=="05",
-                 parcel == "EC_parcel3")
-dat |> filter(famid==5012) |> select(ec03_cmpar3) #2.375
+#Result |> filter(FAMID==5012,
+#                 wave=="05",
+#                 parcel == "EC_parcel3")
+#dat |> filter(famid==5012) |> select(ec03_cmpar3) #2.375
 ```
 
 ## Formatting and Writing to CSV
@@ -473,7 +518,7 @@ Result_wide <- Result |>
   pivot_wider(
     id_cols = FAMID,
     names_from = c(wave, parcel),  # wave and parcel identify columns
-    values_from = c(parent_child_mean, child_mean, mom_dad_mean), 
+    values_from = c(parent_child_mean, child_mean, mom_dad_mean,mom_only), 
     names_sep = "_"
   )
 
@@ -487,8 +532,10 @@ head(Results)
 #colnames(Results)
 head(Results)
 head(df)
+colnames(Results)
 FinalBaseDataFrame = df|> select(1:11) |>left_join(Results, by = "FAMID") 
-write.csv(FinalBaseDataFrame,"ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_31_2024.csv")
+#write.csv(FinalBaseDataFrame,"ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_31_2024.csv")
+write.csv(FinalBaseDataFrame,"./Data/ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_MomOnly_5_13_2024.csv")
 ```
 
 ## Z-Scoring to baseline wave
@@ -553,8 +600,143 @@ Results_wide_z
 ```
 
 ```{r}
+colnames(Results_wide_z )
+```
+
+```{r}
 FinalZscoredDataFrame = df|> select(1:11) |>left_join(Results_wide_z, by = "FAMID")
 write.csv(FinalZscoredDataFrame,
-          "ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_31_2024.csv")
+          #"ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_12_31_2024.csv")
+          "./Data/ZSCORED_ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_MomOnly_5_13_2024.csv")
 getwd()
+
+```
+
+```{r}
+
+df = read.csv("./Data/ChildTemperamentCFP_Parceled_Composite_Self_ParentOnly_MomOnly_5_13_2024.csv")
+```
+
+#Descriptive Statistics
+
+```{r}
+head(df)
+colnames(df)
+pc = df |> select(contains('parent_child_mean')) |> select(contains('W1'))
+colnames(pc)
+
+colnames(pc)
+
+long_pc = pc |> 
+  pivot_longer(cols = everything(), # Process only the specified columns
+               names_to = "variable_name",
+               values_to = "value") |> 
+  # The regex captures the alphanumeric string between the second-to-last underscore
+  # and the last underscore (which is followed by 'p' and digits).
+  extract(variable_name,
+          into = "group_key",
+          regex = ".*_([A-Za-z0-9]+)_p[0-9]+$",
+          remove = FALSE) # Keep 'variable_name' column for now, can be set to TRUE
+
+#long_pc |> filter(is.na(group_key))
+long_pc 
+summary_stats =  long_pc  |> 
+  # Ensure 'original_row_id' is the correct column name for your observation identifier
+  group_by(group_key) |> 
+  summarise(
+    mean_value = mean(value, na.rm = TRUE),
+    sd_value = sd(value, na.rm = TRUE),
+    #item_count = n(), # Optional: count how many items contributed
+    .groups = "drop"  # Drop grouping structure after summarise
+  )
+summary_stats
+
+SummaryStatsTable = summary_stats |>
+  mutate(across(where(is.numeric), ~ round(.x, digits = 2))) |> 
+  mutate(group_key = case_when(
+    group_key == 'EC' ~ 'Effortful Control',
+    group_key == 'Activation' ~ 'Activation Control',
+    group_key == 'Attentional' ~ 'Attentional Control',
+    group_key == 'Inhibitory' ~ 'Inhibitory Control',
+    group_key == 'NEM' ~ 'Negative Emotionality',
+    group_key == 'DepressedM' ~ 'Depressed Mood',
+    group_key == 'Fear' ~ 'Fear',
+    group_key == 'Frustration' ~ 'Frustration',
+    group_key == 'Shyness' ~ 'Shyness',
+    group_key == 'Aggression' ~ 'Aggression',
+    group_key == 'Surgency' ~ 'Surgency',
+    group_key == 'Affiliation' ~ 'Affiliation',
+    .default = group_key))
+             
+
+SummaryStatsTable |>
+  kable(format = "html",
+    digits = 3) |>
+  kable_styling(
+    bootstrap_options = c("striped", "hover"),
+    full_width = TRUE,
+    font_size = 12
+  )   
+```
+
+```{r}
+pdf = read.csv("../../MainAnalyses/FinalAnalysisPipeline/Data/ParcledData_6_26_2024__Wave13__FULL__NOT_CENTERED.csv")
+colnames(pdf)
+
+long_pdf = pdf |> select(contains('01')) |> pivot_longer(cols = everything(), # Process only the specified columns
+               names_to = "variable_name",
+               values_to = "value") |> 
+  # The regex captures the alphanumeric string between the second-to-last underscore
+  # and the last underscore (which is followed by 'p' and digits).
+  extract(variable_name,
+          into = "group_key",
+          regex = ".*_([A-Z])[0-9]$",
+          remove = FALSE) # 
+
+long_pdf |>  group_by(group_key) |> 
+  summarise(
+    mean_value = mean(value, na.rm = TRUE),
+    sd_value = sd(value, na.rm = TRUE),
+    #item_count = n(), # Optional: count how many items contributed
+    .groups = "drop"  # Drop grouping structure after summarise
+  ) |>  mutate(across(where(is.numeric), ~ round(.x, digits = 2))) 
+```
+
+## Correlation Tables
+
+```{r}
+long_pc 
+long = bind_rows(long_pc, long_pdf)
+
+pc
+pdf |> select(contains('d01')) |> cor(use='pairwise.complete.obs') |> round(2) |> kable()
+colnames(pc)
+
+TempMeans <- pc %>%
+  mutate(row_id = row_number()) %>%  # Add explicit row IDs
+  pivot_longer(cols = -row_id, names_to = "variable", values_to = "value") %>%
+  mutate(
+    construct = str_extract(variable, "(?<=_)[^_]+(?=_p\\d+$)")
+  ) %>%
+  group_by(row_id, construct) %>%
+  summarise(mean_value = mean(value, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = construct, values_from = mean_value) %>%
+  select(-row_id)
+TempMeans |> cor(use = "pairwise.complete.obs") |> round(2) |> kable()
+```
+
+```{r}
+pdf |> select(-FAMID) |> select(contains('m01'),contains('d01')) |> 
+  mutate(row_id = row_number()) %>%
+  pivot_longer(cols = -row_id, names_to = "variable", values_to = "value") %>%
+  mutate(
+    parent = str_extract(variable, "^[md]"), # mother (m) or dad (d)
+    construct = str_extract(variable, "(?<=_)[A-Za-z]+(?=\\d+$)") # E, N, etc.
+  ) %>%
+  group_by(row_id, parent, construct) %>%
+  summarise(mean_value = mean(value, na.rm = TRUE), .groups = "drop") %>%
+  unite(parent_construct, parent, construct) %>% # combine parent and construct
+  pivot_wider(names_from = parent_construct, values_from = mean_value) %>%
+  select(-row_id) |>  cor(use = "pairwise.complete.obs") |> round(2) |> kable()
+
 ```
