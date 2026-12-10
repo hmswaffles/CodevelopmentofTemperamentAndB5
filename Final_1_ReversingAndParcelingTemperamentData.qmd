@@ -1,0 +1,569 @@
+---
+title: "Parent Personality and Child Temperament Co-Development: Scoring and Parcelling the Items"
+author: ""
+format:
+  html:
+    code-tools: true
+    code-copy: true
+    code-line-numbers: true
+    theme: united
+    highlight-style: tango
+    df-print: paged
+    code-fold: show
+    toc: true
+    toc-float: true
+    self-contained: true
+---
+
+# What this script does
+
+Script 1 of 3. It reads the item-level responses, the child's temperament (EATQ-R; child self-report, mother report, father report) and the parents' personality (BFI; self-report), and writes the files the other two scripts read. It is the only script that touches item-level data.
+
+| File (in the data folder, with the RunStamp in its name) | Contents |
+|------------------------------------|------------------------------------|
+| `ChildTemperamentCFP_Parceled_...csv` | One row per family: the parcels of every temperament construct at every wave under every informant, in the original 1--4 metric |
+| `ZSCORED_ChildTemperamentCFP_Parceled_...csv` | The same parcels, z-scored to the first assessment |
+| `ParentPersonalityCFP_Parceled_...csv` | One row per family: the three parcels of each Big Five trait for the mother and the father at every wave, in the original 1--4 metric |
+| `ZSCORED_ParentPersonalityCFP_Parceled_...csv` | The same parcels, z-scored to the first assessment |
+| `ReporterCompositionByWave_...csv` | How many children were rated by each rater at each wave |
+| `TemperamentDescriptives_...csv` | n, mean, SD, alpha and omega of every temperament scale at every wave under every informant |
+
+Steps, for each instrument: reverse-score the reverse-keyed items; average items into parcels; z-score. Temperament comes first (through its descriptives), then personality.
+
+**Column names written here:** temperament parcels are `<informant>_W<wave>_<construct>_p<parcel>`, for example `parent_child_mean_W1_EC_p1`; personality parcels are `<M or D>_W<wave>_<trait letter>_p<parcel>`, for example `M_W1_C_p2`. Script 2 builds its model syntax from these patterns.
+
+# Setup
+
+```{r}
+source("config.R")   # RunStamp and file paths
+
+library(haven)
+library(tidyverse)
+library(psych)
+
+stopifnot(file.exists(BaseDataFile), file.exists(EATQItemFile), file.exists(BFIItemFile))
+options(max.print = 2000, width = 120)
+```
+
+# Child temperament (EATQ-R)
+
+## The data
+
+```{r}
+# Base file: one row per family. Its first 11 columns (family ID, child nativity and sex, the child's
+# exact age at each of the four waves, ...) are carried into the output files.
+BaseData <- haven::read_sav(BaseDataFile)
+stopifnot("A family appears more than once in the base data file" = !anyDuplicated(BaseData$FAMID),
+          "The base file's leading columns are not the ones scripts 2 and 3 use" =
+            all(c("FAMID", "C00Nativity", "C00Gender", "C01xactage", "C03xactage", "C05xactage", "C07xactage") %in% names(BaseData)[1:11]))
+
+# Item file: the EATQ-R items. Children's items are named c<wave>eatq<item>, mothers' m<wave>eatc<item>,
+# fathers' d<wave>eatc<item>.
+ItemData <- haven::read_sav(EATQItemFile) |> select(FAMID, contains("eat"))
+# The two files are joined by FAMID further down. A family in one file and not the other would be
+# dropped, or kept with no temperament data, without any message.
+stopifnot("A family appears more than once in the item-level file" = !anyDuplicated(ItemData$FAMID))
+if (!setequal(BaseData$FAMID, ItemData$FAMID)) {
+  warning(length(setdiff(BaseData$FAMID, ItemData$FAMID)), " families are in the base file but not the item file, and ",
+          length(setdiff(ItemData$FAMID, BaseData$FAMID)), " are in the item file but not the base file.")
+}
+
+EATQC <- ItemData |> select(contains("eat"))
+colnames(EATQC) <- tolower(colnames(EATQC))   # some wave-3 mother and child columns have upper-case letters
+EATQC$FAMID <- ItemData$FAMID
+
+stopifnot("EATQ responses outside the 1-4 scale before reverse-scoring" =
+            all(unlist(EATQC |> select(-FAMID)) %in% c(1:4, NA)))
+```
+
+```{r}
+# Items with the least spread. (c07eatq58 has almost none: nearly every child answered 1.)
+psych::describe(EATQC |> select(-FAMID)) |> arrange(sd) |> head(10)
+```
+
+## Reverse-scoring
+
+Scale composition follows Lawson et al. (2023). R marks a reverse-keyed item.
+
+| Scale | Items |
+|-------------------------|-----------------------------------------------|
+| Activation Control | 7R, 18R, 30, 39, 49R |
+| Attentional Control | 1, 34R, 38R, 41, 59, 61R |
+| Inhibitory Control | 10R, 14, 26R, 43, 63 |
+| Fear | 32, 35, 40, 46, 51, 57 |
+| Frustration | 25, 36, 47, 56, 60, 62, 64 |
+| Depressed Mood | 2R, 11, 20, 29, 37, 55 |
+| Aggression | 5, 9, 13, 22, 50, 58 |
+| Shyness | 8, 15, 45, 53R |
+| Surgency | 3, 19R, 28R, 42, 48, 52 (65, 66, 67, 68R, 69--72 were added from age 12 on) |
+| Affiliation | 17, 27, 31, 44, 54 |
+
+The item file also holds two later assessments (waves 10 and 11), where Effortful Control was measured with additional items from the Adult Temperament Questionnaire (73--82). They are reverse-scored here along with everything else but are not used in this paper.
+
+```{r}
+# Every person x wave x reverse-keyed item, as a table; then one vectorized assignment.
+personroles <- c('c', 'm','d')
+waves <- c('01', '03', '05', '07','10','11')
+items <- c("02", "07", "10", "18", "19", "26", "28", "34", "38", "49", "53", "61", "68","74","75","78","79","80")   # the reverse-keyed items
+
+combinations <- expand.grid(person = personroles, wave = waves, item = items, stringsAsFactors = FALSE) |>
+  mutate(
+    suffix = ifelse(person == 'c', 'eatq', 'eatc'),
+    old_var = paste0(person, wave, suffix, item),
+    new_var = paste0(old_var, "r")
+  ) |>
+  filter(!(wave == '01' & item == '68')) |>      # item 68 was not given at the first wave
+  filter(old_var %in% names(EATQC))               # drops combinations never collected (e.g. fathers at waves 1 and 3)
+
+EATQC[combinations$new_var] <- 5 - EATQC[combinations$old_var]
+
+# ---- Assertions on the reverse-scoring ----
+# (1) each reversed column is exactly 5 minus its source, column by column (catches a misaligned assignment)
+for (k in seq_len(nrow(combinations))) {
+  stopifnot(isTRUE(all.equal(as.numeric(EATQC[[combinations$new_var[k]]]),
+                             5 - as.numeric(EATQC[[combinations$old_var[k]]]))))
+}
+# (2) every item meant to be reversed was found for the child and the mother at each of the four waves used here
+ExpectedReversed <- expand.grid(person = c("c", "m"), wave = c("01", "03", "05", "07"),
+                                item = c("02", "07", "10", "18", "19", "26", "28", "34", "38", "49", "53", "61"),
+                                stringsAsFactors = FALSE) |>
+  mutate(old_var = paste0(person, wave, ifelse(person == "c", "eatq", "eatc"), item))
+NotFound <- setdiff(ExpectedReversed$old_var, combinations$old_var)
+if (length(NotFound) > 0) stop("Items that should be reverse-scored were not found in the data: ", paste(NotFound, collapse = ", "))
+
+# The original (un-reversed) columns are removed, so nothing downstream can pick one up by mistake
+EATQC <- EATQC[, !names(EATQC) %in% combinations$old_var]
+
+# (3) still on the 1-4 scale, and no un-reversed copy of a reversed item is left behind
+stopifnot(all(unlist(EATQC |> select(-FAMID)) %in% c(1:4, NA)))
+stopifnot(!any(combinations$old_var %in% names(EATQC)))
+```
+
+## Who rated the child at each wave
+
+```{r}
+# Fathers were only asked at waves 5 and 7 (ages 14 and 16), so the parent-report and composite scores
+# are mother-only at waves 1 and 3. This table goes in the supplement.
+ReporterComposition <- map_dfr(c("01", "03", "05", "07"), function(wv) {
+  NWithAny <- function(prefix) {
+    cols <- grep(paste0("^", prefix, wv, "eat"), names(EATQC), value = TRUE)
+    if (length(cols) == 0) 0L else sum(rowSums(!is.na(EATQC[cols])) > 0)
+  }
+  tibble(wave = wv, n_child_self_report = NWithAny("c"), n_mother_report = NWithAny("m"), n_father_report = NWithAny("d"))
+})
+ReporterComposition
+write.csv(ReporterComposition, ReporterCompositionFile, row.names = FALSE)
+```
+
+## Parcels
+
+Each construct is measured by three parcels, or four for the two broad domains with the most items (Effortful Control, Negative Emotionality). The map below is the single definition of which items form which parcel.
+
+-   Effortful Control: the parcels of Lawson et al. (2023).
+-   Negative Emotionality is scored here from the Fear, Frustration and Depressed Mood items (19 items), to maximize conceptual overlap with Big Five Neuroticism. That differs from Lawson et al., so their parcels do not apply. The 19 items were assigned to four parcels at random, once; the assignment is written out below, and nothing is drawn at random when this script runs.
+-   Surgency: only the six items given at all four waves. Testing invariance over time needs the same items at every wave.
+-   Surgency and Affiliation are treated as separate domains (they do not form one superordinate factor; Lawson et al., 2021; Snyder et al., 2015). Aggression and Shyness are scored as facets of their own, not as part of Negative Emotionality.
+
+```{r}
+parcel_vars <- list(
+  EC_parcel1 = c("01", "07r","59", "14"),
+  EC_parcel2 = c("10r", "26r","30", "49r"),
+  EC_parcel3 = c("18r", "38r", "41", "43"),
+  EC_parcel4 = c("39", "34r", "61r", "63"),
+  EC_parcel5 = c("73","74r","80r","76","77"),     # waves 10 and 11 only; not used in this paper
+  EC_parcel6 = c("78r","79r", "75r","81","82"),   # waves 10 and 11 only; not used in this paper
+
+  Activation_parcel1 = c("07r","30"),
+  Activation_parcel2 = c("18r","39"),
+  Activation_parcel3 = "49r",
+
+  Attentional_parcel1 = c("01","38r"),
+  Attentional_parcel2 = c("34r","41"),
+  Attentional_parcel3 = c("59","61r"),
+
+  Inhibitory_parcel1 = c("10r","43"),
+  Inhibitory_parcel2 = c("14","26r"),
+  Inhibitory_parcel3 = "63",
+
+  NEM_parcel1 = c("56", "46", "29", "20", "11"),
+  NEM_parcel2 = c("36", "25", "37", "47", "51"),
+  NEM_parcel3 = c("62", "35", "02r", "40", "32"),
+  NEM_parcel4 = c("55", "57", "64", "60"),
+
+  Fear_parcel1 = c("32","46"),
+  Fear_parcel2 = c("35","51"),
+  Fear_parcel3 = c("40","57"),
+
+  Frustration_parcel1 = c("25","56","64"),
+  Frustration_parcel2 = c("47","62"),
+  Frustration_parcel3 = c("60","36"),
+
+  DepressedM_parcel1 = c("02r","29"),
+  DepressedM_parcel2 = c("11","37"),
+  DepressedM_parcel3 = c("20","55"),
+
+  Aggression_parcel1 = c("05", "22"),
+  Aggression_parcel2 = c("09","50"),
+  Aggression_parcel3 = c("13","58"),
+
+  Shyness_parcel1 = c("08","53r"),   # following Lawson et al.
+  Shyness_parcel2 = "15",
+  Shyness_parcel3 = "45",
+
+  Surgency_parcel1 = c("03", "42"),
+  Surgency_parcel2 = c("19r", "48"),
+  Surgency_parcel3 = c("28r", "52"),
+
+  Affiliation_parcel1 = c("17","44"),
+  Affiliation_parcel2 = c("27","54"),
+  Affiliation_parcel3 = "31"
+)
+
+# Every wave x parcel to compute: the four waves of this paper, without the two later-wave EC parcels
+ParcelCombinations <- expand.grid(wave = waves, parcel = names(parcel_vars), stringsAsFactors = FALSE) |>
+  filter(wave %in% c("01", "03", "05", "07"), !parcel %in% c("EC_parcel5", "EC_parcel6"))
+
+# ---- Assertion: every item named in the parcel map exists ----
+# compute_row_means() skips a variable it cannot find, so a typo in the map above would produce a parcel
+# built from fewer items than intended, with no error.
+ExpectedItems <- ParcelCombinations |>
+  rowwise() |>
+  reframe(wave = wave, parcel = parcel, code = parcel_vars[[parcel]]) |>
+  mutate(child = paste0("c", wave, "eatq", code), mother = paste0("m", wave, "eatc", code),
+         father = ifelse(wave %in% c("05", "07"), paste0("d", wave, "eatc", code), NA_character_))
+MissingItems <- setdiff(na.omit(c(ExpectedItems$child, ExpectedItems$mother, ExpectedItems$father)), names(EATQC))
+if (length(MissingItems) > 0) stop("Parcel map names items that are not in the data: ", paste(MissingItems, collapse = ", "))
+```
+
+```{r}
+# compute_row_means ------------------------------------------------------------------------------------
+# One parcel at one wave, under each informant. A parcel score is the mean of all available item
+# ratings, pooled over the raters that informant includes:
+#   parent_child_mean  child, mother and father items
+#   child_mean         child items
+#   mom_dad_mean       mother and father items
+#   mom_only           mother items
+#   dad_only           father items (not asked at waves 1 and 3; written out but not modelled)
+# Returns one row per family: FAMID, wave, parcel, and the five scores (NaN where a family has no rating).
+compute_row_means <- function(wave, parcel) {
+  #!!!this is applied on a per-wave, per-parcel basis!!!
+
+  var_codes <- parcel_vars[[parcel]]
+
+  # Construct variable names for child, mother, and father
+  vars_c = paste0("c", wave, "eatq", var_codes)
+  vars_m = paste0("m", wave, "eatc", var_codes)
+  vars_d = paste0("d", wave, "eatc", var_codes)
+
+  # Check which variables exist in EATQC
+  existing_c <- intersect(vars_c, names(EATQC))
+  existing_m <- intersect(vars_m, names(EATQC))
+  existing_d <- intersect(vars_d, names(EATQC))
+
+  # Compute composites
+
+  # 1) Parent + Child mean
+  parent_child_vars <- c(existing_c, existing_m, existing_d)
+  parent_child_mean <- if (length(parent_child_vars) > 0) {
+    rowMeans(EATQC[parent_child_vars], na.rm = TRUE)
+  } else {
+    message("P-C failure: wave ", wave, ", ", parcel, " (0 items found)\n",
+            "  C: ", paste(vars_c, collapse = ", "), "\n",
+            "  M: ", paste(vars_m, collapse = ", "), "\n",
+            "  D: ", paste(vars_d, collapse = ", "))
+    NA_real_
+  }
+
+  # 2) Child-only mean
+  child_mean <- if (length(existing_c) > 0) {
+    rowMeans(EATQC[existing_c], na.rm = TRUE)
+  } else {
+    message("C failure: wave ", wave, ", ", parcel, "\n  C: ", paste(vars_c, collapse = ", "))
+    NA_real_
+  }
+
+  # 3) (Mom + Dad)/2 mean
+  parents_vars <- c(existing_m, existing_d)
+  mom_dad_mean <- if (length(parents_vars) > 0) {
+    rowMeans(EATQC[parents_vars], na.rm = TRUE)
+  } else {
+    message("M-D failure: wave ", wave, ", ", parcel, "\n",
+            "  M: ", paste(vars_m, collapse = ", "), "\n",
+            "  D: ", paste(vars_d, collapse = ", "))
+    NA_real_
+  }
+
+  #4: Mom only!
+  mom_only <- if (length(existing_m) > 0) {
+    rowMeans(EATQC[existing_m], na.rm = TRUE)
+  } else {
+    message("M failure: wave ", wave, ", ", parcel, "\n  M: ", paste(vars_m, collapse = ", "))
+    NA_real_
+  }
+
+
+  #5: Dad only! (dads not assessed at W1/W3) | just in case
+  dad_only <- if (length(existing_d) > 0) {
+    rowMeans(EATQC[existing_d], na.rm = TRUE)
+  } else {
+    if (!wave %in% c("01", "03")) {
+      message("D failure: wave ", wave, ", ", parcel, "\n  D: ", paste(vars_d, collapse = ", "))
+    }
+    NA_real_
+  }
+
+  # Return all in a single tibble
+  tibble(
+    FAMID = EATQC$FAMID,
+    wave = wave,
+    parcel = parcel,
+    parent_child_mean = parent_child_mean,
+    child_mean = child_mean,
+    mom_dad_mean = mom_dad_mean,
+    mom_only = mom_only,
+    dad_only = dad_only
+  )
+}
+```
+
+```{r}
+# Every parcel at every wave, stacked: one row per family x wave x parcel
+Result <- pmap_dfr(list(wave = ParcelCombinations$wave, parcel = ParcelCombinations$parcel), compute_row_means)
+
+# ---- Assertion: two parcels recomputed by hand, with the item names typed out rather than generated ----
+HandEC1  <- rowMeans(EATQC[c("c01eatq01", "c01eatq07r", "c01eatq59", "c01eatq14")], na.rm = TRUE)
+HandNEM3 <- rowMeans(EATQC[c("m07eatc62", "m07eatc35", "m07eatc02r", "m07eatc40", "m07eatc32")], na.rm = TRUE)
+stopifnot(isTRUE(all.equal(HandEC1,  Result |> filter(wave == "01", parcel == "EC_parcel1")  |> pull(child_mean))))
+stopifnot(isTRUE(all.equal(HandNEM3, Result |> filter(wave == "07", parcel == "NEM_parcel3") |> pull(mom_only))))
+stopifnot("Father-only scores should not exist at waves 1 and 3" =
+            all(is.na(Result |> filter(wave %in% c("01", "03")) |> pull(dad_only))))
+```
+
+## Writing the parcels
+
+```{r}
+# One row per family; columns named <informant>_W<wave>_<construct>_p<parcel>
+Results <- Result |>
+  pivot_wider(
+    id_cols = FAMID,
+    names_from = c(wave, parcel),
+    values_from = c(parent_child_mean, child_mean, mom_dad_mean,mom_only, dad_only),
+    names_sep = "_"
+  ) |>
+  rename_with(~ str_replace_all(., "parcel", "p")) |>
+  rename_with(~ sub("_0(.*)", "_W\\1", .))
+colnames(Results)[1:12]
+
+FinalBaseDataFrame <- BaseData |> select(1:11) |> left_join(Results, by = "FAMID")
+write.csv(FinalBaseDataFrame, TemperamentFile, row.names = FALSE)
+```
+
+## Z-scoring to the first assessment
+
+Each parcel is standardized with the mean and SD it has at wave 1, at every wave. Means and variances at later waves are therefore in first-assessment SD units, and change over time is preserved.
+
+```{r}
+Results_long <- Results |>
+  pivot_longer(cols = -FAMID, names_to = "varname", values_to = "value") |>
+  mutate(wave    = as.integer(str_remove(str_extract(varname, "W\\d+"), "W")),
+         prefix  = str_extract(varname, ".*(?=_W\\d+)"),       # the informant
+         postfix = str_extract(varname, "(?<=W\\d_).*"))       # construct and parcel
+
+baseline <- Results_long |>
+  filter(wave == 1) |>
+  group_by(prefix, postfix) |>
+  summarize(baseline_mean = mean(value, na.rm = TRUE),
+            baseline_sd = sd(value, na.rm = TRUE),
+            .groups = "drop")
+
+Results_wide_z <- Results_long |>
+  left_join(baseline, by = c("prefix", "postfix")) |>
+  mutate(z_value = ifelse(baseline_sd != 0, (value - baseline_mean) / baseline_sd, NA)) |>
+  mutate(new_name = paste0(prefix, "_W", wave, "_", postfix)) |>
+  select(FAMID, new_name, z_value) |>
+  pivot_wider(names_from = new_name, values_from = z_value)
+stopifnot(identical(names(Results_wide_z), names(Results)))
+
+FinalZscoredDataFrame <- BaseData |> select(1:11) |> left_join(Results_wide_z, by = "FAMID")
+write.csv(FinalZscoredDataFrame, ZTemperamentFile, row.names = FALSE)
+```
+
+## Descriptive statistics and reliabilities (original 1--4 metric)
+
+For the descriptives tables (built in script 3). One row per construct x informant x wave: the number of children with a score, the mean and SD of the scale score, and two reliability coefficients computed on the items. Items are the ones used in the parcels, so Surgency is the six items given at all four waves.
+
+```{r}
+# The items of each scale = the items of its parcels (EC_parcel5 and EC_parcel6 belong to later waves)
+ScaleItems <- lapply(split(names(parcel_vars), sub("_parcel\\d+$", "", names(parcel_vars))),
+                     function(Parcels) unlist(parcel_vars[setdiff(Parcels, c("EC_parcel5", "EC_parcel6"))], use.names = FALSE))
+stopifnot(lengths(ScaleItems)[c("EC", "NEM", "Surgency")] == c(16, 19, 6))
+
+# Item responses of one rater for one scale at one wave, as a numeric matrix (NULL if that rater was not asked)
+RaterItems <- function(Prefix, Suffix, Wave, Codes) {
+  Columns <- paste0(Prefix, Wave, Suffix, Codes)
+  if (!all(Columns %in% names(EATQC))) return(NULL)
+  vapply(EATQC[Columns], as.numeric, numeric(nrow(EATQC)))
+}
+# Mean over several raters' matrices, cell by cell (item by item), ignoring raters with no answer
+MeanAcrossRaters <- function(Matrices) {
+  Matrices <- Filter(Negate(is.null), Matrices)
+  if (length(Matrices) == 0) return(NULL)
+  Stack <- array(unlist(Matrices), dim = c(dim(Matrices[[1]]), length(Matrices)))
+  Mean <- rowMeans(Stack, dims = 2, na.rm = TRUE)
+  Mean[is.nan(Mean)] <- NA
+  Mean
+}
+CronbachAlpha <- function(Items) {
+  k <- ncol(Items); if (is.null(k) || k < 2) return(NA_real_)
+  C <- suppressWarnings(cov(Items, use = "pairwise.complete.obs"))
+  if (anyNA(C) || sum(C) <= 0) return(NA_real_)
+  (k / (k - 1)) * (1 - sum(diag(C)) / sum(C))
+}
+# McDonald's omega from a one-factor model of the items (standardized loadings)
+OmegaOneFactor <- function(Items) {
+  if (is.null(ncol(Items)) || ncol(Items) < 3) return(NA_real_)
+  tryCatch({
+    R <- suppressWarnings(cor(Items, use = "pairwise.complete.obs"))
+    Loadings <- as.numeric(suppressWarnings(suppressMessages(psych::fa(R, nfactors = 1, fm = "minres", warnings = FALSE)))$loadings)
+    sum(Loadings)^2 / (sum(Loadings)^2 + sum(1 - Loadings^2))
+  }, error = function(e) NA_real_)
+}
+
+# One scale at one wave under every informant
+DescribeScale <- function(Construct, Wave) {
+  Codes  <- ScaleItems[[Construct]]
+  Child  <- RaterItems("c", "eatq", Wave, Codes)
+  Mother <- RaterItems("m", "eatc", Wave, Codes)
+  Father <- RaterItems("d", "eatc", Wave, Codes)
+  # Same informants as the parcels: the composite and the parent report use every rater available
+  Informants <- list(child_mean = list(Child), mom_only = list(Mother), dad_only = list(Father),
+                     mom_dad_mean = list(Mother, Father), parent_child_mean = list(Child, Mother, Father))
+  map_dfr(names(Informants), function(Informant) {
+    Raters <- Filter(Negate(is.null), Informants[[Informant]])
+    if (length(Raters) == 0) return(NULL)
+    # Scale score = mean of all available item ratings, pooled over raters (how the parcels are scored)
+    Score <- rowMeans(do.call(cbind, Raters), na.rm = TRUE); Score[is.nan(Score)] <- NA
+    # Reliability = computed on the items, each item averaged over the raters who answered it
+    Items <- MeanAcrossRaters(Raters)
+    tibble(Construct = Construct, Informant = Informant, Wave = as.integer(Wave), n_items = length(Codes),
+           n = sum(!is.na(Score)), M = mean(Score, na.rm = TRUE), SD = sd(Score, na.rm = TRUE),
+           alpha = CronbachAlpha(Items), omega = OmegaOneFactor(Items))
+  })
+}
+
+TemperamentDescriptives <- map_dfr(names(ScaleItems), function(Construct)
+  map_dfr(c("01", "03", "05", "07"), function(Wave) DescribeScale(Construct, Wave)))
+TemperamentDescriptives |> filter(Informant == "parent_child_mean", Construct %in% c("EC", "NEM", "Surgency", "Affiliation"))
+stopifnot("Scale means outside the 1-4 response scale" = all(TemperamentDescriptives$M >= 1 & TemperamentDescriptives$M <= 4, na.rm = TRUE))
+write.csv(TemperamentDescriptives, TemperamentDescriptivesFile, row.names = FALSE)
+```
+
+# Parent personality (Big Five Inventory)
+
+Mothers and fathers completed the 44-item BFI at waves 1, 3, 5 and 7. Each trait is measured by three parcels at each wave, written out under the same naming pattern as the temperament parcels: `<M or D>_W<wave>_<trait letter>_p<parcel>`, for example `M_W1_C_p2`.
+
+## Items
+
+```{r}
+# The BFI items: one row per family, columns named <m or d><wave>bfin<item>, e.g. m01bfin21.
+# (The wave-3 mother columns are named M03...; the role letter is made lower case so one pattern covers all.)
+BFIData <- haven::read_sav(BFIItemFile)
+names(BFIData) <- sub("^([MD])(\\d{2}bfin)", "\\L\\1\\E\\2", names(BFIData), perl = TRUE)
+stopifnot("Two columns of the BFI file have the same name once the role letter is lower case" = !anyDuplicated(names(BFIData)),
+          "A family appears more than once in the BFI file" = !anyDuplicated(BFIData$FAMID),
+          "The BFI file and the base file do not hold the same families" = setequal(BFIData$FAMID, BaseData$FAMID))
+
+# Scoring key (John & Srivastava, 1999)
+BFIItems <- list(Extraversion      = c(1, 6, 11, 16, 21, 26, 31, 36),
+                 Agreeableness     = c(2, 7, 12, 17, 22, 27, 32, 37, 42),
+                 Conscientiousness = c(3, 8, 13, 18, 23, 28, 33, 38, 43),
+                 Neuroticism       = c(4, 9, 14, 19, 24, 29, 34, 39),
+                 Openness          = c(5, 10, 15, 20, 25, 30, 35, 40, 41, 44))
+BFIReversed <- c(6, 21, 31,  2, 12, 27, 37,  8, 18, 23, 43,  9, 24, 34,  35, 41)   # reverse-keyed items, by trait
+
+# ScoreBFIItem: the responses to one item as 1 (strongly disagree) to 4 (strongly agree).
+# Scores follow the response LABELS, not the stored codes: the wording of the labels differs between waves
+# ("Agree", "Agree [3]"), and a refusal or "don't know" is missing. Any other response stops the script.
+ScoreBFIItem <- function(x) {
+  Label  <- if (haven::is.labelled(x)) as.character(haven::as_factor(x)) else as.character(x)
+  Label  <- tolower(gsub("\\s+", " ", trimws(sub("\\[\\d\\]\\s*$", "", Label))))
+  Points <- c("strongly disagree" = 1, "disagree" = 2, "agree" = 3, "strongly agree" = 4)
+  Score  <- unname(Points[Label])
+  Unexpected <- setdiff(unique(Label[is.na(Score) & !is.na(Label)]), c("refusal", "don't know"))
+  if (length(Unexpected) > 0) stop("Unexpected BFI response(s): ", paste(Unexpected, collapse = ", "))
+  Score
+}
+```
+
+## Parcels
+
+The parcels follow earlier work with these data (Ringwald et al.; the CFP scoring syntax), with one correction. The scoring code used for the earlier co-development paper listed item 20 in both the first and the third Openness parcel and left item 35 out of every parcel. Here the third Openness parcel is items 15, 30, 40 and 35 (reverse-keyed), so each of the 44 items is in exactly one parcel.
+
+```{r}
+BFIParcels <- list(
+  E_p1 = c(1, 21, 36),  E_p2 = c(11, 26),     E_p3 = c(16, 31, 6),
+  A_p1 = c(2, 17, 32),  A_p2 = c(7, 22, 37),  A_p3 = c(12, 27, 42),
+  C_p1 = c(3, 18, 33),  C_p2 = c(8, 23, 38),  C_p3 = c(13, 28, 43),
+  N_p1 = c(4, 19, 34),  N_p2 = c(9, 29, 39),  N_p3 = c(14, 24),
+  O_p1 = c(5, 20, 44),  O_p2 = c(10, 25, 41), O_p3 = c(15, 30, 40, 35)
+)
+# ---- Assertions on the key and the parcel map ----
+stopifnot("Every BFI item must be in exactly one parcel" = identical(sort(unlist(BFIParcels, use.names = FALSE)), as.numeric(1:44)),
+          "Every BFI item must belong to exactly one trait" = identical(sort(unlist(BFIItems, use.names = FALSE)), as.numeric(1:44)))
+for (Trait in names(BFIItems)) {   # a trait's three parcels hold that trait's items and nothing else
+  InParcels <- unlist(BFIParcels[startsWith(names(BFIParcels), substr(Trait, 1, 1))], use.names = FALSE)
+  stopifnot(setequal(InParcels, BFIItems[[Trait]]))
+}
+
+# One row per family; a parcel is the mean of its available items, after reverse-scoring
+BFIWaves <- c("01", "03", "05", "07")
+ParentParcels <- tibble(FAMID = BFIData$FAMID)
+CodesDisagree <- character()   # items whose stored codes are not 1-4 in the order of the labels (reported below)
+for (Role in c("m", "d")) for (Wave in BFIWaves) {
+  Columns <- sprintf("%s%sbfin%02d", Role, Wave, 1:44)
+  if (!all(Columns %in% names(BFIData))) stop("BFI items not found: ", paste(setdiff(Columns, names(BFIData)), collapse = ", "))
+  Scored <- vapply(BFIData[Columns], ScoreBFIItem, numeric(nrow(BFIData)))      # families x 44 items
+  Codes  <- vapply(BFIData[Columns], as.numeric, numeric(nrow(BFIData)))
+  CodesDisagree <- c(CodesDisagree, Columns[colSums(!is.na(Scored) & !is.na(Codes) & Scored != Codes) > 0])
+  Scored[, BFIReversed] <- 5 - Scored[, BFIReversed]
+  for (Parcel in names(BFIParcels)) {
+    Score <- rowMeans(Scored[, BFIParcels[[Parcel]], drop = FALSE], na.rm = TRUE)
+    ParentParcels[[paste0(toupper(Role), "_W", as.integer(Wave), "_", Parcel)]] <- ifelse(is.nan(Score), NA_real_, Score)
+  }
+}
+if (length(CodesDisagree) > 0) {
+  warning(length(CodesDisagree), " BFI item column(s) store codes that are not 1-4 in the order of their labels. ",
+          "Scores follow the labels. First few: ", paste(head(CodesDisagree, 5), collapse = ", "))
+}
+
+# ---- Assertions: two parcels recomputed by hand, with the item names typed out rather than generated ----
+Hand <- function(...) { x <- rowMeans(cbind(...), na.rm = TRUE); ifelse(is.nan(x), NA_real_, x) }
+stopifnot(isTRUE(all.equal(ParentParcels$M_W1_E_p1,
+                           Hand(ScoreBFIItem(BFIData$m01bfin01), 5 - ScoreBFIItem(BFIData$m01bfin21), ScoreBFIItem(BFIData$m01bfin36)))),
+          isTRUE(all.equal(ParentParcels$D_W7_O_p3,
+                           Hand(ScoreBFIItem(BFIData$d07bfin15), ScoreBFIItem(BFIData$d07bfin30), ScoreBFIItem(BFIData$d07bfin40),
+                                5 - ScoreBFIItem(BFIData$d07bfin35)))),
+          "Parent parcels outside the 1-4 response scale" =
+            all(unlist(ParentParcels[-1]) >= 1 & unlist(ParentParcels[-1]) <= 4, na.rm = TRUE))
+
+# How many mothers and fathers have personality data at each wave
+tibble(Wave = as.integer(BFIWaves),
+       Mothers = sapply(BFIWaves, function(W) sum(rowSums(!is.na(ParentParcels[grep(paste0("^M_W", as.integer(W), "_"), names(ParentParcels))])) > 0)),
+       Fathers = sapply(BFIWaves, function(W) sum(rowSums(!is.na(ParentParcels[grep(paste0("^D_W", as.integer(W), "_"), names(ParentParcels))])) > 0)))
+
+write.csv(ParentParcels, PersonalityFile, row.names = FALSE)
+```
+
+## Z-scoring to the first assessment
+
+```{r}
+# As for temperament: each parcel, at every wave, is standardized with the mean and SD it has at wave 1
+# for that parent.
+ZParentParcels <- ParentParcels
+for (Name in setdiff(names(ParentParcels), "FAMID")) {
+  Baseline <- ParentParcels[[sub("_W\\d_", "_W1_", Name)]]
+  ZParentParcels[[Name]] <- (ParentParcels[[Name]] - mean(Baseline, na.rm = TRUE)) / sd(Baseline, na.rm = TRUE)
+}
+stopifnot(abs(mean(ZParentParcels$M_W1_E_p1, na.rm = TRUE)) < 1e-10, abs(sd(ZParentParcels$D_W1_O_p3, na.rm = TRUE) - 1) < 1e-10)
+write.csv(ZParentParcels, ZPersonalityFile, row.names = FALSE)
+```

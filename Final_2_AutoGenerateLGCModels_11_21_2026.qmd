@@ -1,0 +1,2182 @@
+---
+title: "Parent Personality and Child Temperament Co-Development: Fitting the Models"
+author: ""
+format:
+  html:
+    code-tools: true
+    code-copy: true
+    code-line-numbers: true
+    theme: united
+    highlight-style: tango
+    df-print: paged
+    code-fold: show
+    toc: true
+    toc-float: true
+    self-contained: true
+---
+
+# What this script does
+
+Script 2 of 3. It reads the parcelled child temperament and parent personality data written by script 1, fits every model in the paper, and writes one results file that script 3 turns into tables, the figure, and the numbers quoted in the text.
+
+| Stage | What is fit | Method section |
+|------------------|----------------------------------|------------------|
+| 1 | Longitudinal measurement invariance for each child temperament construct under each informant | Measurement Invariance |
+| 2 | Univariate second-order growth model for each of those | Latent Growth Curve Models |
+| 3 | The same two steps for each parent trait | as above |
+| 4 | A check on how the growth models are scaled, and parent descriptives | not in the Method |
+| 5 | Bivariate growth model for every child construct x informant x parent trait x parent | Latent Growth Curve Models |
+| 6 | Moderation by child nativity and child sex (two-group models) | Moderation Analyses |
+| 7 | Moderation by parent age (regression on factor scores) | Moderation Analyses |
+| 8 | Within-family correlations | Intra-Dyadic Correlations |
+| 9 | The results file | |
+
+**How it is organized.** Setup, then every function, then the stages in order. Each stage is a few lines that call the functions and print a summary.
+
+**Terms.**
+
+-   *Informant*: the source of the child temperament ratings (parent--child composite, parent report, child self-report, mother-only report). In the code this is `RatingType`.
+-   *Level* and *slope*: the two growth factors. In the model syntax the level factor is named `...Intercept`. A *parcel intercept* is a different thing: a measurement parameter.
+-   *Wave factor*: the latent construct at one assessment (first-order factor). Its *disturbance* is the part the growth factors do not explain.
+-   *Reportable* (`interpretable` in the code): a slope--slope correlation from a model that converged to an admissible solution, with both slope variances positive and the correlation within ±1.
+-   *Conceptually homotypic pairs*: Effortful Control--Conscientiousness, Negative Emotionality--Neuroticism, Surgency--Extraversion, Affiliation--Agreeableness (`Tier == "focal"`).
+
+**Model syntax as blocks.** A model is carried around as a named list of character vectors (`MeasurementBlock`, `MeansBlock`, `VariancesBlock`, `ParcelInterceptsBlock`, `ParcelVariancesBlock`, `ParcelCovariancesBlock`, and for growth models `GrowthCurveBlock`). `FormatLavaanString()` joins the blocks into the string lavaan reads. The invariance procedure frees a parameter by editing one line of one block.
+
+**Column names.** Temperament parcels: `<informant>_W<wave>_<construct>_p<parcel>`, for example `parent_child_mean_W1_EC_p1`. Parent parcels: `<M or D>_W<wave>_<trait letter>_p<parcel>`, for example `M_W1_C_p2`.
+
+# Setup
+
+```{r}
+source("config.R")   # RunStamp, paths, what is modelled, model decisions, labels
+
+library(lavaan)
+# lavaan 0.7-2 could return the parse of a different model from its syntax cache; this script generates hundreds of models.
+stopifnot("This script needs lavaan 0.7-3 or later" = packageVersion("lavaan") >= "0.7.3")
+library(future)
+library(future.apply)
+library(haven)
+library(tidyverse)
+
+options(max.print = 2000, width = 120)
+
+stopifnot("An input file is missing; check the paths and RunStamp in config.R, and that script 1 has been run with this RunStamp" =
+            all(file.exists(TemperamentFile, ZTemperamentFile, PersonalityFile, ZPersonalityFile, ParentAgeFile)))
+dir.create(OutputDir, showWarnings = FALSE, recursive = TRUE)
+
+# ---- Parallel workers ----
+# Each worker is a separate R process. If R is linked to a multi-threaded matrix library (vecLib/Accelerate,
+# OpenBLAS, MKL), every worker would start several threads of its own and they would compete for the same
+# cores. Workers inherit these settings, which keep each to one thread. (lavaan's own `parallel` argument
+# only concerns bootstrapping and is not used anywhere here.)
+Sys.setenv(OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1", MKL_NUM_THREADS = "1", VECLIB_MAXIMUM_THREADS = "1")
+
+# Starts a fresh set of workers. Shutting the old ones down first releases the memory they hold.
+StartWorkers <- function(Workers = max(1, availableCores() - 1)) {
+  plan(sequential)
+  plan(multisession, workers = Workers)
+  invisible(nbrOfWorkers())
+}
+StartWorkers()
+nbrOfWorkers()
+```
+
+# Functions
+
+## Running and caching
+
+```{r}
+# FitModel -------------------------------------------------------------------------------------------
+# The one place a model is fit in this script: lavaan() with full-information maximum likelihood and
+# robust (MLR) standard errors and test statistic.
+# lavaan(), not sem() or growth(): those two add parameters on their own (residual variances, factor
+# covariances, a loading fixed to 1). lavaan() estimates exactly what the syntax spells out, and the
+# generated syntax spells out everything.
+#   Syntax  model syntax as one string
+#   Data    data frame with the model's observed variables
+#   ...     passed on to lavaan(): the group arguments of the two-group models, baseline = FALSE
+# Returns the fitted lavaan object. Whether it converged is for the caller to check.
+FitModel <- function(Syntax, Data, ...) {
+  lavaan(model = Syntax, data = Data, missing = "fiml", estimator = "MLR",
+         control = list(iter.max = MaxIterations, em.h1.iter.max = 500), ...)
+}
+
+# FitOrLoad ------------------------------------------------------------------------------------------
+# Evaluates Expr and saves the result under Name, unless a saved result for this RunStamp exists and
+# RefitThis is FALSE, in which case that is returned. Used for the stages whose result is one object.
+FitOrLoad <- function(Name, RefitThis, Expr) {
+  CacheFile <- file.path(OutputDir, paste0(Name, "_", RunStamp, ".rds"))
+  if (!RefitThis && file.exists(CacheFile)) {
+    message("Reusing cached ", Name, " (", RunStamp, ")")
+    return(readRDS(CacheFile))
+  }
+  Object <- Expr
+  saveRDS(Object, CacheFile)
+  Object
+}
+
+# RunCheckpointedStage -------------------------------------------------------------------------------
+# Runs Worker over Inputs in parallel, for a stage whose Worker saves each task's result to disk and
+# returns the saved result when called again. If a worker process dies (usually memory), the stage
+# restarts its workers and continues from the results already on disk, up to five times.
+#   Inputs      list or vector; one element per task
+#   Worker      function(Input, ...) that checkpoints its own result
+#   StageName   used in messages
+#   Workers     number of parallel workers
+#   ...         further arguments for Worker
+# Returns the list of results, in the order of Inputs.
+RunCheckpointedStage <- function(Inputs, Worker, StageName, Workers = max(1, availableCores() - 1), ...) {
+  Results <- NULL
+  for (Attempt in 1:5) {
+    StartWorkers(Workers)
+    Results <- tryCatch(
+      future_lapply(Inputs, Worker, ..., future.seed = TRUE, future.chunk.size = 1),
+      error = function(e) {
+        message(StageName, ", attempt ", Attempt, " stopped: ", conditionMessage(e),
+                "\nRestarting the workers and continuing from the results on disk.")
+        NULL
+      })
+    if (!is.null(Results)) break
+  }
+  if (is.null(Results)) {
+    stop(StageName, " did not finish after 5 attempts. Finished tasks are on disk: re-run this cell to ",
+         "continue from them (with fewer workers if memory is the cause).")
+  }
+  stopifnot(length(Results) == length(Inputs))
+  Results
+}
+
+# LabelGroups ----------------------------------------------------------------------------------------
+# Looks up the label of each group code (see NativityValueLabels and GenderValueLabels in config.R).
+LabelGroups <- function(values, labels, varname) {
+  if (is.null(labels)) paste0(varname, " = ", values) else unname(labels[as.character(values)])
+}
+```
+
+## Measurement model syntax
+
+These functions write the four longitudinal measurement models (configural, weak, strong, strict) for one construct. Identification: the variance of the first-wave factor is fixed to 1 and its mean to 0. From the weak model on, later-wave variances are free; in the strong and strict models, later-wave means are free. Wave factors covary, and so do the residuals of the same parcel at different waves.
+
+Equality over time is imposed with labels: a loading written `clambda2*x` is equal to every other parameter labelled `clambda2`. The label prefix is the first letter of the person (`c`, `M`, `D`), so a child's and a parent's labels never coincide when the two models are put together.
+
+```{r}
+# GetShortName / GetNumberOfParcels ---------------------------------------------------------------------
+# The construct's tag in the parcel column names (EC, NEM, otherwise the construct name itself), and how
+# many parcels it has (four for the two broad domains with the most items, three for everything else).
+GetShortName = function(ConstructName) {
+    if (ConstructName == 'EffortfulControl') {
+        return('EC')
+    } else if (ConstructName == 'NegativeEmotionality') {
+        return('NEM')
+    } else {
+        return(ConstructName)
+    }
+}
+
+GetNumberOfParcels = function(ConstructName) {
+      if (ConstructName %in% c('EffortfulControl','NegativeEmotionality')) {
+          return(4)
+      } else {
+        return(3)
+        }
+}
+
+# CreateBaseGrid -------------------------------------------------------------------------------------
+# One row per wave for one construct: the name of that wave's latent factor and the tags from which its
+# parcel names are built.
+#   WaveList             waves as written in factor names, e.g. c("W01", "W03", "W05", "W07")
+#   LatentVariableName   construct name used in factor names, e.g. "EffortfulControl"
+#   ExtraText            prefix of the parcel columns: the informant ("parent_child_mean") or parent ("M", "D")
+#   ConstructNameInData  construct tag in the parcel columns, e.g. "EC"
+# The factor name is wave + construct + ExtraText, e.g. W01EffortfulControlparent_child_mean.
+# (GetShortName() leaves anything other than the two long domain names unchanged, so here it returns
+# ExtraText as it is.)
+CreateBaseGrid <- function(WaveList, LatentVariableName, ExtraText, ConstructNameInData) {
+    shortname <- GetShortName(ExtraText)
+
+    BaseGrid <- expand.grid(
+        Waves = WaveList,
+        LVName = LatentVariableName,
+        ExtraText = ExtraText,
+        stringsAsFactors = FALSE
+    ) |>
+    mutate(
+        LatentVariableNames = str_c(Waves, LVName, shortname, sep = ""),
+        ConstructReferent = ConstructNameInData
+    )
+
+    return(BaseGrid)
+}
+
+# GenerateParcelNames --------------------------------------------------------------------------------
+# Column names of one wave's parcels, e.g. parent_child_mean_W1_EC_p1 ... _p4.
+GenerateParcelNames <- function(ExtraText, Waves, ConstructReferent, ParcelCount) {
+  prefix <- if (nzchar(ExtraText)) str_c(ExtraText, "_") else ""
+
+  if (ParcelCount > 1) {
+    str_c(prefix, Waves, "_", ConstructReferent, "_p", 1:ParcelCount)
+  } else {
+    str_c(prefix, Waves, "_", ConstructReferent)
+  }
+}
+
+# GenerateMeasurementBlock ---------------------------------------------------------------------------
+# The "factor =~ parcels" lines, one per wave. The first parcel is written twice, once as NA*parcel, so
+# that lavaan frees its loading instead of fixing it to 1. In the configural model the loadings carry
+# no labels; in the others each parcel's loading carries the same label at every wave.
+GenerateMeasurementBlock <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
+    BaseGrid |>
+        rowwise() |>
+        mutate(
+            ParcelBlock = {
+                WaveNum <- sub("W0", "W", Waves)
+                ParcelNames <- GenerateParcelNames(ExtraText, WaveNum, ConstructReferent, ParcelCount)
+                FirstParcelNA <- paste0("NA*", ParcelNames[1])
+
+                if (TypeOfMeasurementModel == 'Configural') {
+                    ParcelConstraint <- ""
+                    RemainingParcels <- paste0(ParcelNames[1:ParcelCount], collapse = " + ")
+                } else {
+                    ParcelConstraint <- paste0(FocalPersonPrefix, 'lambda')
+                    RemainingParcels <- paste0(ParcelConstraint, 1:ParcelCount, "*",
+                                             ParcelNames[1:ParcelCount], collapse = " + ")
+                }
+
+                paste(FirstParcelNA, RemainingParcels, sep = " + ")
+            }
+        ) |>
+        ungroup() |>
+        mutate(
+            FullBlock = paste(LatentVariableNames, "=~", ParcelBlock)
+        ) |>
+        pull(FullBlock)
+}
+
+# GenerateMeansBlock ---------------------------------------------------------------------------------
+# Wave-factor means: all 0 in the configural and weak models; first wave 0 and later waves free in the
+# strong and strict models.
+GenerateMeansBlock <- function(BaseGrid, TypeOfMeasurementModel) {
+    BaseGrid |>
+        mutate(
+          #need to condition on type of model!
+          #below we do this in two steps
+            MeanSpec   = if_else(TypeOfMeasurementModel %in% c("Strong", "Strict") & row_number() > 1,
+                                 "NA*1", "0*1"),
+            MeansBlock = paste(LatentVariableNames, "~", MeanSpec)
+        ) |>
+        pull(MeansBlock)
+}
+
+# GenerateVariancesBlock -----------------------------------------------------------------------------
+# Wave-factor variances and the covariances between every pair of wave factors.
+GenerateVariancesBlock <- function(BaseGrid, TypeOfMeasurementModel) {
+    Variances <- BaseGrid |>
+        mutate(
+            VarSpec  = if_else(TypeOfMeasurementModel != "Configural" & row_number() > 1, "NA*", "1*"),
+            #remember, "pre-multiplying" by NA frees it.
+            # Configural: all wave variances fixed at 1 (scale setting; loadings are all free).
+            # Weak and above: W1 fixed at 1; later waves freed (NA*), identified through the equal loadings.
+            VarBlock = paste0(LatentVariableNames, " ~~ ", VarSpec, LatentVariableNames)
+        ) |>
+        pull(VarBlock)
+    # lavaan() adds no latent covariances by itself: the wave factors must be allowed to covary.
+    # (GenerateUnivariateGrowthCurve overwrites this whole block, so these never reach the growth models.)
+    LV <- BaseGrid$LatentVariableNames
+    Covariances <- if (length(LV) > 1) combn(LV, 2, function(x) paste(x[1], "~~", x[2])) else character(0)
+    c(Variances, Covariances)
+}
+
+# GenerateParcelIntercepts ---------------------------------------------------------------------------
+# Parcel intercepts: free in the configural and weak models, labelled equal over time in the others.
+GenerateParcelIntercepts <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
+    BaseGrid |>
+        rowwise() |>
+        mutate(
+            InterceptBlock = {
+                WaveNum <- sub("W0", "W", Waves)
+                ParcelNames <- GenerateParcelNames(ExtraText, WaveNum, ConstructReferent, ParcelCount)
+                sapply(1:ParcelCount, function(i) {
+                    InterceptConstraint <- if(TypeOfMeasurementModel %in% c('Configural', 'Weak')) {
+                        ""
+                    } else {
+                        paste0(FocalPersonPrefix, 'intercept', i, '*')
+                    }
+                    paste0(ParcelNames[i], " ~ ", InterceptConstraint, "1")
+                }) |> paste(collapse = "\n")
+            }
+        ) |>
+        pull(InterceptBlock) |>
+        paste(collapse = "\n")
+}
+
+# GenerateParcelVariances ----------------------------------------------------------------------------
+# Parcel residual variances: free except in the strict model, where they are labelled equal over time.
+GenerateParcelVariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
+    BaseGrid |>
+        rowwise() |>
+        mutate(
+            VarianceBlock = {
+               WaveNum <- sub("W0", "W", Waves)
+                ParcelNames <- GenerateParcelNames(ExtraText, WaveNum, ConstructReferent, ParcelCount)
+                sapply(1:ParcelCount, function(i) {
+                    VarianceConstraint <- if(TypeOfMeasurementModel %in% c('Configural', 'Weak', 'Strong')) {
+                        ""
+                    } else {
+                        paste0(FocalPersonPrefix, 'variance', i, '*')
+                    }
+                    paste0(ParcelNames[i], " ~~ ", VarianceConstraint, ParcelNames[i])
+                }) |> paste(collapse = "\n")
+            }
+        ) |>
+        pull(VarianceBlock) |>
+        paste(collapse = "\n")
+}
+
+# GenerateParcelCovariances --------------------------------------------------------------------------
+# Covariances between the residuals of the same parcel at different waves.
+GenerateParcelCovariances <- function(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount) {
+    all_covs <- character(0)
+    waves <- BaseGrid$Waves
+
+    # Generate between-wave covariances for matching parcels
+    for(i in 1:(length(waves)-1)) {
+        for(j in (i+1):length(waves)) {
+            wave1 <- sub("W0", "W", waves[i])
+            wave2 <- sub("W0", "W", waves[j])
+
+            # Generate names for all parcels in both waves
+            parcels1 <- GenerateParcelNames(BaseGrid$ExtraText[1], wave1,
+                                          BaseGrid$ConstructReferent[1], ParcelCount)
+            parcels2 <- GenerateParcelNames(BaseGrid$ExtraText[1], wave2,
+                                          BaseGrid$ConstructReferent[1], ParcelCount)
+
+            # Create covariances between matching parcels
+            wave_covs <- mapply(function(p1, p2) paste0(p1, " ~~ ", p2),
+                              parcels1, parcels2)
+
+            # Add this wave pair's covariances
+            all_covs <- c(all_covs, wave_covs, "")  # Empty string adds spacing between wave pairs
+        }
+    }
+
+    # Remove any trailing newlines and return
+    trimws(paste(all_covs, collapse = "\n"))
+}
+
+# GenerateBasicMeasurementModel ----------------------------------------------------------------------
+# One measurement model for one construct, as a list of blocks.
+#   TypeOfMeasurementModel  "Configural", "Weak", "Strong" or "Strict"
+#   LatentVariableName, WaveList, ConstructNameInData, ExtraText   as in CreateBaseGrid
+#   FocalPerson             "child", "Mom" or "Dad"; its first letter becomes the label prefix
+#   ParcelCount             number of parcels
+GenerateBasicMeasurementModel <- function(TypeOfMeasurementModel,
+                                         LatentVariableName,
+                                         WaveList,
+                                         ConstructNameInData,
+                                         ExtraText = "",
+                                         FocalPerson, #can be 'child', 'mom', or 'dad'
+                                         ParcelCount = 4) {
+
+    FocalPersonPrefix = substr(FocalPerson, 1, 1)
+    # Create base grid
+
+    BaseGrid <- CreateBaseGrid(WaveList, LatentVariableName, ExtraText, ConstructNameInData)
+
+    # Generate all components
+    return(list(
+        MeasurementBlock = GenerateMeasurementBlock(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount),
+        MeansBlock = GenerateMeansBlock(BaseGrid, TypeOfMeasurementModel),
+        VariancesBlock = GenerateVariancesBlock(BaseGrid, TypeOfMeasurementModel),
+        ParcelInterceptsBlock = GenerateParcelIntercepts(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount),
+        ParcelVariancesBlock = GenerateParcelVariances(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount),
+        ParcelCovariancesBlock = GenerateParcelCovariances(BaseGrid, TypeOfMeasurementModel, FocalPersonPrefix, ParcelCount)
+    ))
+}
+
+# FormatLavaanString ---------------------------------------------------------------------------------
+# Joins a model's blocks into the single string lavaan reads.
+FormatLavaanString <- function(model_blocks) {
+    # Check if GrowthCurveBlock exists and add it if present
+    growth_curve_section <- if (!is.null(model_blocks$GrowthCurveBlock)) {
+        paste(
+            "\n# Growth Curve Model",
+            paste(model_blocks$GrowthCurveBlock, collapse = "\n"),
+            sep = "\n"
+        )
+    } else {
+        ""
+    }
+
+    # Combine all model blocks into a formatted Lavaan string
+    paste(
+        "# Measurement Model",
+        paste(model_blocks$MeasurementBlock, collapse = "\n"),
+        "\n# Latent Variable Means",
+        paste(model_blocks$MeansBlock, collapse = "\n"),
+        "\n# Latent Variable Variances",
+        paste(model_blocks$VariancesBlock, collapse = "\n"),
+        "\n# Parcel Intercepts",
+        model_blocks$ParcelInterceptsBlock,
+        "\n# Parcel Variances",
+        model_blocks$ParcelVariancesBlock,
+        "\n# Parcel Covariances",
+        model_blocks$ParcelCovariancesBlock,
+        growth_curve_section,
+        sep = "\n"
+    )
+}
+```
+
+## Partial invariance: which parameters may be freed
+
+When a level of invariance does not hold, parameters are freed one at a time. Two rules keep the model identified and the growth model meaningful: every later wave must keep at least one loading, and at least one intercept, equal to that parcel's value at the first wave.
+
+```{r}
+# GetConstrainedLabelsByWave -------------------------------------------------------------------------
+# Reads a block and returns, for each wave, the parcel numbers whose parameter still carries its label.
+#   block  MeasurementBlock (stem "lambda") or ParcelInterceptsBlock (stem "intercept")
+# Returns a list named by wave number; the first element is the reference wave.
+GetConstrainedLabelsByWave <- function(block, stem) {
+    lines  <- unlist(strsplit(paste(block, collapse = "\n"), "\n"))
+    lines  <- lines[grepl("_W\\d+_", lines)]
+    wave   <- as.integer(sub(".*?_W(\\d+)_.*", "\\1", lines, perl = TRUE))
+    labels <- lapply(regmatches(lines, gregexpr(paste0(stem, "\\d+(?=\\*)"), lines, perl = TRUE)),
+                     function(m) as.integer(sub(stem, "", m)))
+    lapply(split(labels, wave), function(x) sort(unique(unlist(x))))  # [[1]] = reference wave
+}
+
+# AllWavesLinkedToReference --------------------------------------------------------------------------
+# TRUE if every later wave shares at least one constrained parcel with the first wave.
+AllWavesLinkedToReference <- function(ByWave) {
+    all(vapply(ByWave[-1], function(x) any(x %in% ByWave[[1]]), logical(1)))
+}
+
+# IsSafeToFree ---------------------------------------------------------------------------------------
+# TRUE if freeing one parcel's parameter at one wave would leave every wave linked to the first.
+IsSafeToFree <- function(ByWave, wave, label) {
+    w <- as.character(as.integer(gsub("\\D", "", wave)))
+    ByWave[[w]] <- setdiff(ByWave[[w]], label)
+    AllWavesLinkedToReference(ByWave)
+}
+
+# CountNumberOfLatentVariables -----------------------------------------------------------------------
+# Number of wave factors in a model's measurement block (used in progress messages only).
+CountNumberOfLatentVariables= function(model_blocks) {
+  latent_vars <- gsub(" =~.*", "", model_blocks$MeasurementBlock)
+  return(length(latent_vars))
+}
+```
+
+## Measurement invariance procedure
+
+For one construct: fit the four models; compare each with the one before by the change in CFI; where the drop is .01 or more, free one parameter at a time until it is smaller than .01 or nothing more can safely be freed.
+
+-   Loadings: the loading whose standardized estimate differs most between the configural model and the current weak model is freed next.
+-   Intercepts: the intercept whose standardized estimate differs most between the weak model and the current strong model is freed next.
+-   Each later model inherits what was freed before it.
+
+```{r}
+# MIFitCache -----------------------------------------------------------------------------------------
+# Fits already made for the construct currently being tested. While a construct is tuned the same model
+# is asked for several times (the configural model at every step, every final model again for the fit
+# table); each distinct model is fit once and reused. A fit is identified by its full syntax. The cache
+# is emptied at the start of every MeasurementInvariance() call, so nothing carries over between constructs.
+MIFitCache <- new.env()
+MIFitCache$Keys <- character(0); MIFitCache$Fits <- list()
+
+# FitAndExtractIndices -------------------------------------------------------------------------------
+# Fits one measurement model and returns the fit with its indices.
+#   model                a list of blocks, or a syntax string if ModelFormatIsString is TRUE
+#   data_                the data
+# Returns list(fit, indices = c(cfi, rmsea, srmr, chisq, df), converged, iterations). A model that did not
+# converge has no indices: they are NA, and MeasurementInvariance() then reports the construct as
+# FAILED_nonconvergence instead of stopping the run.
+FitAndExtractIndices <- function(model, data_, ModelFormatIsString = FALSE) {
+    model_syntax <- if (ModelFormatIsString) model else FormatLavaanString(model)
+
+    Hit <- match(model_syntax, MIFitCache$Keys)
+    if (!is.na(Hit)) return(MIFitCache$Fits[[Hit]])
+
+    fit <- FitModel(model_syntax, data_)
+    Converged <- lavInspect(fit, "converged")
+
+    IndexNames <- c("cfi", "rmsea", "srmr", "chisq", "df")
+    indices <- if (Converged) {
+        setNames(as.numeric(fitMeasures(fit, IndexNames)), IndexNames)
+    } else {
+        setNames(rep(NA_real_, length(IndexNames)), IndexNames)
+    }
+
+    Result <- list(fit = fit, indices = indices, converged = Converged, iterations = lavInspect(fit, "iterations"))
+    MIFitCache$Keys <- c(MIFitCache$Keys, model_syntax)
+    MIFitCache$Fits[[length(MIFitCache$Keys)]] <- Result
+    Result
+}
+
+# CompareModels --------------------------------------------------------------------------------------
+# Change in CFI from the looser to the stricter of two fitted models.
+CompareModels <- function(looser_fit, stricter_fit, cfi_threshold = 0.01) {
+    delta_cfi <-   looser_fit$indices["cfi"] - stricter_fit$indices["cfi"]
+    #looser / unconstrained version will always fit better than the constrained/stricter version
+
+    comparison <- list(
+        delta_cfi = delta_cfi,
+        exceeds_threshold = delta_cfi > cfi_threshold,
+        LooserModel_cfi = looser_fit$indices["cfi"],
+        StricterModel_cfi = stricter_fit$indices["cfi"],
+        comparison_summary = data.frame(
+            model = c("LooserModel", "StricterModel"),
+            cfi = c(looser_fit$indices["cfi"], stricter_fit$indices["cfi"]),
+            rmsea = c(looser_fit$indices["rmsea"], stricter_fit$indices["rmsea"]),
+            srmr = c(looser_fit$indices["srmr"], stricter_fit$indices["srmr"]),
+            chisq = c(looser_fit$indices["chisq"], stricter_fit$indices["chisq"]),
+            df = c(looser_fit$indices["df"], stricter_fit$indices["df"])
+        )
+    )
+
+    return(comparison)
+}
+
+# FindHighestConstraintDeviation ---------------------------------------------------------------------
+# The equated loading that differs most (standardized) between the configural model and the current
+# weak model, among loadings not yet freed and safe to free. Returns NULL when none is left.
+FindHighestConstraintDeviation = function(fit_obj,
+                                          constrained_fit,
+                                          freed_constraints = NULL,
+                                          current_blocks = NULL) {
+    # Get loadings from both models
+    current_solution = standardizedSolution(fit_obj$fit) |>
+                      filter(op == '=~')
+    constrained_solution = standardizedSolution(constrained_fit$fit) |>
+                          filter(op == '=~')
+
+    # If we have freed constraints, exclude them from consideration
+    if (!is.null(freed_constraints)) {
+        for (constraint in freed_constraints) {
+            current_solution <- current_solution |>
+                filter(!(grepl(constraint$wave, lhs) &
+                        grepl(paste0("_p", constraint$parcel, "$"), rhs)))
+        }
+    }
+
+    #need to ignore the NA*FirstIndicator. This is not actually a constraint
+    current_solution <- current_solution |>
+        filter(!grepl("^NA\\*", rhs))
+
+    # Join the solutions to compare loadings and handle potential NA values
+    comparison <- current_solution |>
+        left_join(
+            constrained_solution |>
+                select(lhs, rhs, constrained_loading = est.std),
+            by = c("lhs", "rhs")
+        ) |>
+        mutate(
+            deviation = abs(est.std - constrained_loading)
+        ) |>
+        filter(!is.na(deviation)) |>  # Add this to handle NAs
+        arrange(-deviation)
+
+    if (!is.null(current_blocks)) {
+        ByWave <- GetConstrainedLabelsByWave(current_blocks$MeasurementBlock, "lambda")
+        comparison <- comparison |>
+            filter(mapply(function(l, r) IsSafeToFree(ByWave, sub("(W\\d+).*", "\\1", l),
+                                                      as.numeric(sub(".*_p(\\d+)$", "\\1", r))),
+                          lhs, rhs))
+    }
+    if (nrow(comparison) == 0) {
+        message("No loading can be freed without losing identification.")
+        return(NULL)
+    }
+
+    # Get highest deviation
+    highest <- head(comparison, 1)
+
+    wave <- sub("(W\\d+).*", "\\1", highest$lhs)
+    parcel_num <- as.numeric(sub(".*_p(\\d+)$", "\\1", highest$rhs))
+
+    return(list(
+        loading = highest,
+        wave = wave,
+        parcel_num = parcel_num,
+        full_lhs = highest$lhs,
+        full_rhs = highest$rhs,
+        current_loading = highest$est.std,
+        constrained_loading = highest$constrained_loading,
+        deviation = highest$deviation
+    ))
+}
+
+# ModifyWeakModel ------------------------------------------------------------------------------------
+# Frees one loading: removes its label from the measurement block, for that parcel at that wave.
+ModifyWeakModel <- function(model_blocks, loading_info, person_prefix) {
+    if(is.null(model_blocks$MeasurementBlock)) {
+        stop("Invalid model_blocks: MeasurementBlock is missing")
+    }
+
+    NumbLatentVars = CountNumberOfLatentVariables(model_blocks)
+    message(paste0("ModifyWeak Initial # of Latent Vars: ",NumbLatentVars))
+    measurement_lines = model_blocks$MeasurementBlock
+
+    print(paste("Freeing lambda", loading_info$parcel_num,
+                "for Wave", loading_info$wave,
+                "Latent Variable:", loading_info$full_lhs,
+                "Indicator:", loading_info$full_rhs,
+                "Standardized Loading:", round(loading_info$loading$est.std, 3)))
+
+    # Track if modification was made
+    modification_made <- FALSE
+
+    for (i in seq_along(measurement_lines)) {
+        if (grepl(loading_info$wave, measurement_lines[i])) {
+            old_line <- measurement_lines[i]
+
+            # Replace the specific constrained term but keep NA* intact
+            measurement_lines[i] <- gsub(
+                paste0(person_prefix, "lambda", loading_info$parcel_num, "\\*(", loading_info$full_rhs, ")"),
+                "\\1",  # Keep only the indicator without the constraint prefix
+                measurement_lines[i]
+            )
+
+            if (old_line != measurement_lines[i]) {
+                modification_made <- TRUE
+            }
+        }
+    }
+
+    if(!modification_made) {
+        warning("No modifications were made to the model")
+    }
+
+    modified_blocks = model_blocks
+    modified_blocks$MeasurementBlock = paste(measurement_lines, collapse = "\n")
+
+    message(paste0("ModifyWeak Final # of Latent Vars: ",CountNumberOfLatentVariables(  modified_blocks)))
+    return(modified_blocks)
+}
+
+# TuneConfiguralToWeak -------------------------------------------------------------------------------
+# Frees loadings one at a time until the weak model is within the CFI criterion of the configural model.
+# Returns list(status, final_blocks, iterations, modifications, final_comparison); `modifications`
+# records each freed loading (wave, parcel, standardized loading, CFI change at that step).
+TuneConfiguralToWeak <- function(Configural, Weak, data,
+                                delta_cfi_threshold = 0.01,
+                                max_iterations = 20,
+                                person_prefix = "c") {
+    # Initialize tracking
+    modifications_history <- list()
+    current_weak_blocks <- Weak
+    iteration <- 1
+
+    while (iteration <= max_iterations) {
+        message(sprintf("\nIteration %d", iteration))
+
+        # Fit models
+        conf_obj <- tryCatch({
+            FitAndExtractIndices(FormatLavaanString(Configural), data, TRUE)
+        }, error = function(e) {
+            stop(paste("Error fitting configural model:", e$message))
+        })
+
+        weak_obj <- tryCatch({
+            FitAndExtractIndices(FormatLavaanString(current_weak_blocks), data, TRUE)
+        }, error = function(e) {
+            stop(paste("Error fitting weak model:", e$message))
+        })
+
+        # Compare fits
+        comparison <- CompareModels(conf_obj, weak_obj)
+        delta_cfi <- abs(comparison$delta_cfi)
+        message(sprintf("Current delta CFI: %.4f", delta_cfi))
+
+        # Check if acceptable fit achieved
+        if (delta_cfi < delta_cfi_threshold) {
+            message(sprintf("Acceptable fit achieved after %d iterations!", iteration))
+            return(list(
+                status = "success",
+                final_blocks = current_weak_blocks,
+                iterations = iteration,
+                modifications = modifications_history,
+                final_comparison = comparison
+            ))
+        }
+
+        # Find and implement modification
+        highest_loading_info = FindHighestConstraintDeviation(conf_obj, weak_obj, modifications_history,
+                                                                current_weak_blocks)
+        if (is.null(highest_loading_info)) break
+        current_weak_blocks <- ModifyWeakModel(current_weak_blocks, highest_loading_info, person_prefix)
+        # Update history
+        modifications_history[[iteration]] <- list(
+            wave = highest_loading_info$wave,
+            parcel = highest_loading_info$parcel_num,
+            loading = highest_loading_info$current_loading,
+            delta_cfi = delta_cfi
+        )
+
+        iteration <- iteration + 1
+    }
+
+    message("Maximum iterations reached without achieving threshold")
+    return(list(
+        status = "max_iterations_reached",
+        final_blocks = current_weak_blocks,
+        iterations = iteration - 1,
+        modifications = modifications_history,
+        final_comparison = comparison
+    ))
+}
+
+# TransferWeakToStrong -------------------------------------------------------------------------------
+# Copies the (partially freed) measurement block of the weak model into the strong model.
+TransferWeakToStrong <- function(adjusted_weak_blocks, strong_blocks) {
+    # Create a new model blocks object
+    new_strong_blocks <- strong_blocks
+    # Transfer the measurement block (latent variable definitions) from adjusted weak model
+    new_strong_blocks$MeasurementBlock <- adjusted_weak_blocks$MeasurementBlock
+    return(new_strong_blocks)
+}
+
+# FindHighestInterceptDeviation ----------------------------------------------------------------------
+# The equated intercept that differs most (standardized) between the weak model and the current strong
+# model, among intercepts not yet freed and safe to free. Returns NULL when none is left.
+FindHighestInterceptDeviation <- function(fit_obj, constrained_fit, freed_intercepts = NULL,
+                                          current_blocks = NULL) {
+    # Get standardized solutions from both models and filter for intercepts
+    current_solution <- standardizedSolution(fit_obj$fit) |>
+                       filter(op == "~1") |>
+                       filter(!grepl("^W0[1-9].*$", lhs))
+
+    constrained_solution <- standardizedSolution(constrained_fit$fit) |>
+                           filter(op == "~1") |>
+                           filter(!grepl("^W0[1-9].*$", lhs))
+
+    # If we have previously freed intercepts, exclude them
+    if (!is.null(freed_intercepts)) {
+        current_solution <- current_solution |>
+            filter(!lhs %in% sapply(freed_intercepts, `[[`, "parcel_name"))
+    }
+
+    # Join solutions to compare intercepts
+    comparison <- current_solution |>
+        left_join(
+                constrained_solution |> select(lhs, constrained_intercept = est.std),
+                by = "lhs"
+                  ) |>
+                      mutate(
+                          deviation = abs(est.std - constrained_intercept)
+                             ) |>
+                                arrange(-deviation)
+
+    if (!is.null(current_blocks)) {
+        ByWave <- GetConstrainedLabelsByWave(current_blocks$ParcelInterceptsBlock, "intercept")
+        comparison <- comparison |>
+            filter(mapply(function(l) IsSafeToFree(ByWave, sub(".*_(W\\d+)_.*", "\\1", l),
+                                                   as.numeric(sub(".*_p(\\d+)$", "\\1", l))),
+                          lhs))
+    }
+
+    if (nrow(comparison) == 0) {
+        message("No remaining intercepts to modify.")
+        return(NULL)
+    }
+
+    # Get highest deviation
+    highest_intercept <- head(comparison, 1)
+
+    wave <- sub(".*_(W\\d+)_.*", "\\1", highest_intercept$lhs)
+    parcel_num <- as.numeric(sub(".*_p(\\d+)$", "\\1", highest_intercept$lhs))
+
+    return(list(
+        intercept_info = highest_intercept,
+        wave = wave,
+        parcel_num = parcel_num,
+        parcel_name = highest_intercept$lhs,
+        current_intercept_est.std = highest_intercept$est.std,
+        constrained_intercept = highest_intercept$constrained_intercept,
+        deviation = highest_intercept$deviation
+    ))
+}
+
+# ModifyStrongModel ----------------------------------------------------------------------------------
+# Frees one intercept: removes its label from the parcel-intercepts block.
+ModifyStrongModel <- function(model_blocks, intercept_info, person_prefix, DEBUG=FALSE) {
+    if (is.null(intercept_info)) {
+        stop("No valid intercepts left to modify.")
+    }
+    # Get the intercept lines
+    intercept_lines <- unlist(strsplit(model_blocks$ParcelInterceptsBlock, "\n"))
+    print("INTERCEPT INFO::")
+    print(intercept_info)
+
+    if (is.null(intercept_info$parcel_name) || intercept_info$parcel_name == "") {
+        stop("Error: intercept_info$parcel_name is missing or invalid")
+    }
+
+    # Find and modify the specific intercept line
+    lines_before <- intercept_lines
+    for(i in seq_along(intercept_lines)) {
+        if(grepl(intercept_info$parcel_name, intercept_lines[i])) {
+            # Remove the intercept constraint
+            intercept_lines[i] <- gsub(
+                paste0(person_prefix, "intercept", intercept_info$parcel_num, "\\*"),
+                "",
+                intercept_lines[i]
+            )
+        }
+    }
+
+    if (identical(lines_before, intercept_lines)) {
+        warning("No modifications were made to the model")
+    }
+
+    # Update the model blocks
+    modified_blocks = model_blocks
+    modified_blocks$ParcelInterceptsBlock  = paste(intercept_lines,collapse = "\n")
+    return(modified_blocks)
+}
+
+# TuneWeakToStrong -----------------------------------------------------------------------------------
+# Frees intercepts one at a time until the strong model is within the CFI criterion of the weak model.
+# Returns the same structure as TuneConfiguralToWeak.
+TuneWeakToStrong <- function(AdjustedWeakBlocks, StrongBlocks, data,
+                            delta_cfi_threshold = 0.01,
+                            max_iterations = 20,
+                            person_prefix = "c",
+                            DEBUG=FALSE) {
+    # First, transfer the adjusted measurement block, and only that block:
+    current_strong_blocks <- TransferWeakToStrong(AdjustedWeakBlocks, StrongBlocks)
+    modifications_history <- list()
+    iteration <- 1
+
+    while (iteration <= max_iterations) {
+        weak_obj <- FitAndExtractIndices(FormatLavaanString(AdjustedWeakBlocks), data, TRUE)
+        strong_obj <- FitAndExtractIndices(FormatLavaanString(current_strong_blocks), data, TRUE)
+        comparison <- CompareModels(weak_obj, strong_obj)
+        delta_cfi <- abs(comparison$delta_cfi)
+
+        if (delta_cfi < delta_cfi_threshold) {
+            return(list(
+                status = "success",
+                final_blocks = current_strong_blocks,
+                iterations = iteration,
+                modifications = modifications_history,
+                final_comparison = comparison
+            ))
+        }
+
+        highest_intercept_info <- FindHighestInterceptDeviation(weak_obj, strong_obj, modifications_history,
+                                                                current_strong_blocks)
+
+        if (is.null(highest_intercept_info)) {
+            message("No more intercepts to modify. Stopping tuning process.")
+            break
+        }
+
+        current_strong_blocks <- ModifyStrongModel(current_strong_blocks, highest_intercept_info, person_prefix)
+        modifications_history[[iteration]] <- list(
+            wave = highest_intercept_info$wave,
+            parcel = highest_intercept_info$parcel_num,
+            parcel_name = highest_intercept_info$parcel_name,
+            est.std = highest_intercept_info$current_intercept_est.std,
+            delta_cfi = delta_cfi
+        )
+        iteration <- iteration + 1
+    }
+
+    return(list(
+        status = "max_iterations_reached",
+        final_blocks = current_strong_blocks,
+        iterations = iteration - 1,
+        modifications = modifications_history,
+        final_comparison = comparison
+    ))
+}
+
+# MeasurementInvariance ------------------------------------------------------------------------------
+# The whole procedure for one construct. A failure inside it is caught and reported as a status, so one
+# construct cannot stop the run.
+#   Configural, Weak, Strong, Strict   the four models as lists of blocks
+#   data_                              the data
+#   delta_cfi_threshold                a drop in CFI of this size or more means the constraints do not hold
+#   max_iterations                     most parameters freed at one level
+#   person_prefix                      label prefix: "c", "M" or "D"
+# Returns a list with: status ("strong", "partial_strong", "FAILED_weak", "FAILED_strong",
+# "FAILED_nonconvergence"), final_models (the four models after tuning), ModelAchieved (the model growth
+# curves are built on), fit_table, strict_holds, n_loadings_freed, n_intercepts_freed, delta_cfis, and
+# the two tuning records.
+MeasurementInvariance <- function(Configural, Weak, Strong, Strict, data_,
+                                  delta_cfi_threshold = 0.01,
+                                  max_iterations = 20,
+                                  person_prefix = "c") {
+    MIFitCache$Keys <- character(0); MIFitCache$Fits <- list()   # a fresh set of fits for this construct
+    tryCatch(
+        MeasurementInvarianceCore(Configural, Weak, Strong, Strict, data_,
+                                  delta_cfi_threshold = delta_cfi_threshold,
+                                  max_iterations = max_iterations,
+                                  person_prefix = person_prefix),
+        error = function(e) {
+            message("Measurement invariance could not be completed: ", conditionMessage(e))
+            results <- list(
+                partial_weak = FALSE, partial_strong = FALSE, weak_ok = NA, strong_ok = NA,
+                n_loadings_freed = 0, n_intercepts_freed = 0, strict_holds = NA,
+                status = "FAILED_nonconvergence", error_message = conditionMessage(e),
+                final_models = list(configural = Configural, weak = Weak, strong = Strong, strict = Strict),
+                delta_cfis = list(config_weak = NA_real_, weak_strong = NA_real_, strong_strict = NA_real_),
+                ModelAchieved = "strong"   # the untuned full strong model; anything built on it is flagged via status
+            )
+            results$fit_table <- CreateFinalComparisonTable(results, data_)   # NA rows for models that did not converge
+            results$fit_table$partial_status <- "full"
+            results
+        }
+    )
+}
+
+MeasurementInvarianceCore <- function(Configural, Weak, Strong, Strict, data_,
+                                  delta_cfi_threshold = 0.01,
+                                  max_iterations = 20,
+                                  person_prefix = "c") {
+
+    # The to-be-returned "results" object.
+    # weak_ok / strong_ok turn FALSE when tuning stops (iteration cap, or the identification guard
+    # has nothing left that is safe to free) before the delta-CFI criterion is met. The procedure
+    # then carries on with the most relaxed model it was allowed to reach, and the failure is
+    # recorded in results$status so it shows up in the summary table instead of crashing the run.
+    results <- list()
+    results$partial_weak <- FALSE
+    results$partial_strong <- FALSE
+    results$weak_ok <- TRUE
+    results$strong_ok <- TRUE
+    results$n_loadings_freed <- 0
+    results$n_intercepts_freed <- 0
+
+    # Fit all initial models
+    message("Fitting initial Models")
+    Conf_obj <- FitAndExtractIndices(Configural, data_)
+    results$configural <- Conf_obj
+    Weak_Obj <- FitAndExtractIndices(Weak, data_)
+    results$initial_weak <- Weak_Obj
+    results$initial_strong <- FitAndExtractIndices(Strong, data_)
+    results$initial_strict <- FitAndExtractIndices(Strict, data_)
+
+    # Step 1: Compare Configural vs Weak
+    message("Step 1: Comparing Configural and Weak")
+    delta_cfi_cw <- CompareModels(Conf_obj, Weak_Obj)$delta_cfi
+    message(sprintf("Delta CFI (Config vs. Weak): %.4f", delta_cfi_cw))
+
+    # If configural vs weak threshold not met, attempt partial weak invariance
+    if (delta_cfi_cw >= delta_cfi_threshold) {
+        message("Creating a Partial Weak model...")
+        ResultsFromTuningWeak <- TuneConfiguralToWeak(
+            Configural = Configural,
+            Weak = Weak,
+            data = data_,
+            delta_cfi_threshold = delta_cfi_threshold,
+            max_iterations = max_iterations,
+            person_prefix = person_prefix
+        )
+        results$weak_tuning <- ResultsFromTuningWeak
+        results$partial_weak <- TRUE
+        results$n_loadings_freed <- length(ResultsFromTuningWeak$modifications)
+        Weak <- ResultsFromTuningWeak$final_blocks
+        Weak_Obj <- FitAndExtractIndices(Weak, data_)
+        delta_cfi_cw <- CompareModels(Conf_obj, Weak_Obj)$delta_cfi
+        results$weak_ok <- delta_cfi_cw < delta_cfi_threshold
+        if (!results$weak_ok) message("Failed to achieve partial weak invariance")
+        # Update strong model to incorporate partial weak constraints
+        Strong <- TransferWeakToStrong(Weak, Strong)
+    }
+
+    # Step 2: Compare Weak vs Strong
+    message("Step 2: Comparing Weak vs Strong")
+    Strong_Obj <- FitAndExtractIndices(Strong, data_)
+    WeakStrongComparison <- CompareModels(Weak_Obj, Strong_Obj)
+    delta_cfi_ws <- WeakStrongComparison$delta_cfi
+    message(sprintf("Delta CFI (Weak vs. Strong): %.4f", delta_cfi_ws))
+    results$weak_strong_comparison <- WeakStrongComparison
+
+    # If weak vs strong threshold not met, attempt partial strong invariance
+    if (delta_cfi_ws >= delta_cfi_threshold) {
+        message("Tuning Strong model...")
+        ResultsFromTuningStrong <- TuneWeakToStrong(
+            AdjustedWeak = Weak,
+            Strong = Strong,
+            data = data_,
+            delta_cfi_threshold = delta_cfi_threshold,
+            max_iterations = max_iterations,
+            person_prefix = person_prefix
+        )
+        results$strong_tuning <- ResultsFromTuningStrong
+        results$partial_strong <- TRUE
+        results$n_intercepts_freed <- length(ResultsFromTuningStrong$modifications)
+        Strong <- ResultsFromTuningStrong$final_blocks
+        Strong_Obj <- FitAndExtractIndices(Strong, data_)
+        delta_cfi_ws <- CompareModels(Weak_Obj, Strong_Obj)$delta_cfi
+        results$strong_ok <- delta_cfi_ws < delta_cfi_threshold
+        if (!results$strong_ok) message("Failed to achieve partial strong invariance")
+    }
+
+    # Step 3: Compare Strong vs Strict
+    message("\nStep 3: Comparing Strong vs Strict")
+
+    # Strict inherits the partial loading/intercept pattern of the final (partial) strong model
+    Strict$MeasurementBlock      <- Strong$MeasurementBlock
+    Strict$ParcelInterceptsBlock <- Strong$ParcelInterceptsBlock
+    Strict_obj <- FitAndExtractIndices(Strict, data_)
+
+    StrongStrictComparison <- CompareModels(Strong_Obj, Strict_obj)
+    delta_cfi_ss <- StrongStrictComparison$delta_cfi
+    message(sprintf("Delta CFI (Strong vs. Strict): %.4f", delta_cfi_ss))
+    results$strong_strict_comparison <- StrongStrictComparison
+    results$strict_holds <- delta_cfi_ss < delta_cfi_threshold
+
+    # One status per construct x report type:
+    #   "strong" / "partial_strong" : criterion met (the second with some loadings or intercepts freed)
+    #   "FAILED_weak" / "FAILED_strong" : criterion NOT met even after freeing everything it was safe to free
+    results$status <- if (!results$weak_ok) {
+        "FAILED_weak"
+    } else if (!results$strong_ok) {
+        "FAILED_strong"
+    } else if (results$partial_weak || results$partial_strong) {
+        "partial_strong"
+    } else {
+        "strong"
+    }
+
+    ### ----- Now, we package the results for downstream useage --
+
+    # Gather up the final models:
+    results$final_models <- list(
+        configural = Configural,
+        weak = Weak,
+        strong = Strong,
+        strict = Strict
+    )
+
+    #here are the final delta CFIs
+    results$delta_cfis = list(
+        config_weak = delta_cfi_cw,
+        weak_strong = delta_cfi_ws,
+        strong_strict = delta_cfi_ss
+    )
+
+    # Which measurement model the growth curves are built on (see GrowthModelBasis in config.R). Strict is always fit and reported in the fit table either way.
+    ## need to use the same labels as the results$final_models named list for downstream usage / recall
+    results$ModelAchieved <- if (GrowthModelBasis == "highest" && isTRUE(results$strict_holds) &&
+                                 !grepl("FAILED", results$status)) "strict" else "strong"
+
+    results$fit_table <- CreateFinalComparisonTable(results, data_)
+
+    #but we also want to know which if any of models were achieved via partial invariance
+    AnyPartial <- isTRUE(results$partial_weak) || isTRUE(results$partial_strong)
+    model_partial_status <- c(
+        configural = "full",  # Configural is always full
+        weak = if (isTRUE(results$partial_weak)) "partial" else "full",
+        strong = if (AnyPartial) "partial" else "full",
+        strict = if (AnyPartial) "partial" else "full"  # strict inherits the partial pattern
+    )
+    results$fit_table$partial_status = model_partial_status[tolower(rownames(results$fit_table))]
+
+    return(results)
+}
+
+# CreateFinalComparisonTable -------------------------------------------------------------------------
+# Fit of the four final models: chi-square, df, CFI, RMSEA and iterations, one row per model.
+CreateFinalComparisonTable <- function(mi_results, data_) {
+    # Extract final models from the results object
+    final_models <- mi_results$final_models
+
+    # Fit each final model and extract indices
+    config_fit <- FitAndExtractIndices(final_models$configural, data_)$indices
+    weak_fit   <- FitAndExtractIndices(final_models$weak, data_)$indices
+    strong_fit <- FitAndExtractIndices(final_models$strong, data_)$indices
+    strict_fit <- FitAndExtractIndices(final_models$strict, data_)$indices
+    Iterations <- vapply(final_models[c("configural", "weak", "strong", "strict")],
+                         function(m) as.numeric(FitAndExtractIndices(m, data_)$iterations), numeric(1))
+
+    # Construct a data frame with the relevant fit measures
+    df <- data.frame(
+        Model = c("Configural", "Weak", "Strong", "Strict"),
+        `Chi-Square` = as.numeric(c(config_fit["chisq"], weak_fit["chisq"], strong_fit["chisq"], strict_fit["chisq"])),
+        df = as.numeric(c(config_fit["df"], weak_fit["df"], strong_fit["df"], strict_fit["df"])),
+        CFI = as.numeric(c(config_fit["cfi"], weak_fit["cfi"], strong_fit["cfi"], strict_fit["cfi"])),
+        RMSEA = as.numeric(c(config_fit["rmsea"], weak_fit["rmsea"], strong_fit["rmsea"], strict_fit["rmsea"])),
+        Iterations = as.numeric(Iterations)
+    )
+    rownames(df) <- df$Model
+
+    return(df)
+}
+
+# TestOneConstruct -----------------------------------------------------------------------------------
+# Picks one construct's four models out of a model directory and runs the procedure on them.
+#   RatingType_, Construct_   which construct (the informant or parent, and the construct)
+#   ModelDirectory            one row per construct x model type, with the blocks in MeasurementModelBlocks
+#   Data_                     the data
+#   PersonPrefix              label prefix for this person
+TestOneConstruct <- function(RatingType_, Construct_, ModelDirectory, Data_, PersonPrefix) {
+  Models <- ModelDirectory |> filter(RatingType == RatingType_, Construct == Construct_)
+  Blocks <- function(Type) {
+    Row <- which(Models$TypeOfMeasurementModel == Type)
+    stopifnot(length(Row) == 1)
+    Models$MeasurementModelBlocks[[Row]]
+  }
+  Result <- MeasurementInvariance(Blocks("Configural"), Blocks("Weak"), Blocks("Strong"), Blocks("Strict"),
+                                  Data_, person_prefix = PersonPrefix)
+  list(ModelAchieved       = Result$ModelAchieved,
+       FinalModel          = Result$final_models[[Result$ModelAchieved]],
+       FitTable            = Result$fit_table,
+       Status              = Result$status,
+       StrictHolds         = Result$strict_holds,
+       NLoadingsFreed      = Result$n_loadings_freed,
+       NInterceptsFreed    = Result$n_intercepts_freed,
+       WeakModifications   = Result$weak_tuning$modifications,
+       StrongModifications = Result$strong_tuning$modifications)
+}
+
+# RunMeasurementInvariance ---------------------------------------------------------------------------
+# Runs TestOneConstruct for every construct in a model directory, in parallel.
+#   PersonPrefix   function(RatingType) giving the label prefix
+# Returns one row per construct: RatingType, Construct, ModelAchieved, FinalModel (blocks), FitTable,
+# MI_Status, StrictHolds, NLoadingsFreed, NInterceptsFreed, and the freed parameters.
+RunMeasurementInvariance <- function(ModelDirectory, Data, PersonPrefix) {
+  Combinations <- ModelDirectory |> distinct(RatingType, Construct)
+  Results <- future_lapply(seq_len(nrow(Combinations)), function(i) {
+    TestOneConstruct(Combinations$RatingType[i], Combinations$Construct[i], ModelDirectory, Data,
+                     PersonPrefix(Combinations$RatingType[i]))
+  }, future.seed = TRUE)
+  Combinations |>
+    mutate(ModelAchieved       = map_chr(Results, "ModelAchieved"),
+           FinalModel          = map(Results, "FinalModel"),
+           FitTable            = map(Results, "FitTable"),
+           MI_Status           = map_chr(Results, "Status"),
+           StrictHolds         = map_lgl(Results, "StrictHolds"),
+           NLoadingsFreed      = map_dbl(Results, "NLoadingsFreed"),
+           NInterceptsFreed    = map_dbl(Results, "NInterceptsFreed"),
+           WeakModifications   = map(Results, "WeakModifications"),
+           StrongModifications = map(Results, "StrongModifications"))
+}
+
+# SummarizeInvariance --------------------------------------------------------------------------------
+# The one-line-per-construct summary of a RunMeasurementInvariance() result, and a table of every
+# parameter that was freed (which parcel, at which wave).
+SummarizeInvariance <- function(MIResults) {
+  MIResults |> select(RatingType, Construct, MI_Status, ModelAchieved, StrictHolds, NLoadingsFreed, NInterceptsFreed)
+}
+ListFreedParameters <- function(MIResults) {
+  OneKind <- function(Column, Kind) {
+    map_dfr(seq_len(nrow(MIResults)), function(i) {
+      map_dfr(MIResults[[Column]][[i]], function(Step) {
+        tibble(RatingType = MIResults$RatingType[i], Construct = MIResults$Construct[i], Freed = Kind,
+               Wave = as.integer(gsub("\\D", "", Step$wave)),   # the tuner records "W03" for a loading and "W3" for an intercept
+               Parcel = as.integer(Step$parcel))
+      })
+    })
+  }
+  bind_rows(tibble(RatingType = character(), Construct = character(), Freed = character(), Wave = integer(), Parcel = integer()),
+            OneKind("WeakModifications", "loading"), OneKind("StrongModifications", "intercept"))
+}
+```
+
+## Growth model syntax
+
+A growth model is built on a construct's final (partial) strong-invariance model. The level and slope factors are measured by the four wave factors; time is in years, centered at the midpoint of the study. In the growth model the wave-factor means are 0, the first wave's disturbance variance is fixed to 1 (this sets the scale), later disturbances are free, the level factor's mean is 0 and the slope factor's mean is free.
+
+```{r}
+# GenerateUnivariateGrowthCurve ----------------------------------------------------------------------
+# Turns a measurement model into a second-order growth model.
+#   model_blocks     the measurement model, as blocks
+#   slope_weights    time scores of the four waves
+#   construct_name   used in the growth-factor names
+#   rating_suffix    informant, used in messages only
+#   person_prefix    "Child", "Mom" or "Dad": growth factors are named <person><construct>Intercept / Slope
+# Stops if a wave has no loading equal to a first-wave loading. If a wave has no intercept equal to a
+# first-wave intercept, the slope mean is fixed to 0 with a warning.
+GenerateUnivariateGrowthCurve <- function(model_blocks, slope_weights,
+                                          construct_name, rating_suffix, person_prefix) {
+    # rating_suffix is now superfluous. As long as the two people in the future bivariate growth curve are distinct... this will work.
+   # in other words, don't use this code for *intrapersonal*  bivariate growth curves.
+
+    block = model_blocks$MeasurementBlock
+    if (length( block) == 1) {
+      # It's a single multi-line string, so split on "\n"
+      measurement_lines <- unlist(strsplit(block, "\n"))
+    } else {
+      # It's already a vector
+      measurement_lines <- block
+    }
+
+    # Extract Latent Variable Names
+    latent_vars <- gsub(" =~.*", "", measurement_lines)
+    #this works by substituing the rest of the string to be blank!
+
+    message(paste(length(latent_vars))," latent variables detected")
+    if (length(latent_vars)!=4) {
+      print(model_blocks$MeasurementBlock)
+    }
+
+    #some guard rails go here:
+    if (!AllWavesLinkedToReference(GetConstrainedLabelsByWave(model_blocks$MeasurementBlock, "lambda"))) {
+        stop(construct_name, " (", rating_suffix, "): some wave has no loading equal to a W1 loading; ",
+             "first-order scale is not identified. Do not fit a growth model on this measurement model.")
+    }
+    SlopeMeanSpec <- "1"
+    if (!AllWavesLinkedToReference(GetConstrainedLabelsByWave(model_blocks$ParcelInterceptsBlock, "intercept"))) {
+        warning(construct_name, " (", rating_suffix, "): intercepts not linked to W1 at every wave; ",
+                "slope mean fixed to 0 (mean structure saturated by parcel intercepts).")
+        SlopeMeanSpec <- "0"
+    }
+    model_blocks$MeansBlock <- paste(latent_vars, "~ 0*1")
+    model_blocks$VariancesBlock <- paste0(latent_vars, " ~~ ",
+                                          c("1*", rep("NA*", length(latent_vars) - 1)),
+                                          latent_vars)
+
+
+
+
+    # Create intercept syntax
+    intercept_line <- paste0(
+        person_prefix, construct_name, "Intercept =~ ",
+        paste0("1*", latent_vars, collapse = " + ")
+    )
+
+    # Create slope syntax
+    slope_line <- paste0(
+        person_prefix, construct_name, "Slope =~ ",
+        paste0(slope_weights, "*", latent_vars, collapse = " + ")
+    )
+
+    # Add growth curve regressions
+    growth_regressions <- c(
+        paste0(person_prefix, construct_name, "Intercept ~ 0"),
+        paste0(person_prefix, construct_name, "Slope ~ ", SlopeMeanSpec)
+    )
+
+    # Add growth curve covariances
+    growth_covariances <- c(
+        paste0(person_prefix, construct_name, "Intercept ~~ ",
+               person_prefix, construct_name, "Intercept"),
+        paste0(person_prefix, construct_name, "Slope ~~ ",
+               person_prefix, construct_name, "Slope"),
+        paste0(person_prefix, construct_name, "Intercept ~~ ",
+               person_prefix, construct_name, "Slope")
+    )
+
+    # Append the new growth curve syntax
+   model_blocks$GrowthCurveBlock <- paste(
+      intercept_line,
+      "\n\n",  # Newline between sections
+      slope_line,
+      "\n\n",
+      paste(growth_regressions, collapse = "\n"),
+      "\n\n",
+      paste(growth_covariances, collapse = "\n"),
+      collapse = "\n\n\n"
+  )
+    return(model_blocks)
+}
+
+# MakeBivariateModel ---------------------------------------------------------------------------------
+# Puts a child's and a parent's growth model into one model and adds the four covariances between their
+# growth factors (level-level, slope-slope, and the two level-slope). Nothing else links the two people.
+MakeBivariateModel = function(LHSPerson,LHSConstruct,LHSBlocks,
+                              RHSPerson,RHSConstruct,RHSBlocks) {
+
+        # Each *Blocks argument is one model's list of blocks. Inside rowwise() a list-column cell arrives
+        # already unwrapped; from a sliced data frame it arrives wrapped in a length-1 list. Accept both.
+        Unwrap = function(Blocks) if (is.null(Blocks$MeasurementBlock)) Blocks[[1]] else Blocks
+        LHSBlocks = Unwrap(LHSBlocks)
+        RHSBlocks = Unwrap(RHSBlocks)
+
+        #First, we combine the blocks into one list
+        BivarModelBlocks = c(LHSBlocks,RHSBlocks)
+
+        #Next, we add the lines of lavaan that make it bivariate: the four covariances between the
+        #two people's growth factors. Nothing else links the two people.
+        Line1 <- "\n \n ###Bivariate Bits:"
+        Line2 <- paste(paste0(LHSPerson, LHSConstruct, "Intercept"), "~~", paste0(RHSPerson, RHSConstruct, "Intercept"), sep = " ")
+        Line3 <- paste(paste0(LHSPerson, LHSConstruct, "Slope"), "~~", paste0(RHSPerson, RHSConstruct, "Slope"), sep = " ")
+        Line4 <- paste(paste0(LHSPerson, LHSConstruct, "Intercept"), "~~", paste0(RHSPerson, RHSConstruct, "Slope"), sep = " ")
+        Line5 <- paste(paste0(RHSPerson, RHSConstruct, "Intercept"), "~~", paste0(LHSPerson, LHSConstruct, "Slope"), sep = " ")
+        BivarModelBlocks$BivariateLines = paste(Line1, Line2, Line3, Line4, Line5, sep = "\n")
+
+        return(do.call(c, BivarModelBlocks))
+}
+
+# FlattenListToLavaanString --------------------------------------------------------------------------
+# Joins the blocks of a bivariate model into one string, with a comment line naming each block.
+FlattenListToLavaanString = function(lst) {
+  # Use lapply() to map each element to a character vector of lines.
+  # Then unlist everything and paste.
+
+  lines <- unlist(lapply(seq_along(lst), function(i) {
+    nm <- names(lst)[i]
+    block <- lst[[i]]
+
+    # Start each block with a header line: "# [index] name"
+    header_line <- paste0("# [", i, "] ", nm)
+
+    # If it's a character vector, stick in the lines. Otherwise note the class.
+    if (is.character(block)) {
+      c(header_line, block, "")  # extra blank line after
+    } else {
+      c(header_line, paste0("# Not a character vector. Type: ", class(block)), "")
+    }
+  }))
+
+  # Now turn that long character vector into one multi-line string
+  paste(lines, collapse = "\n")
+}
+```
+
+## Reading results out of fitted models
+
+```{r}
+# SlopeVarianceLRT -----------------------------------------------------------------------------------
+# Likelihood-ratio test of the slope variance in a univariate growth model: the fitted model against one
+# with the slope variance and the level-slope covariance fixed to 0 (scaled difference test).
+# Returns slope_lrt_chisq, slope_lrt_df, slope_lrt_p_naive and slope_lrt_p (the boundary-corrected p).
+SlopeVarianceLRT <- function(fit) {
+  Empty <- tibble(slope_lrt_chisq = NA_real_, slope_lrt_df = NA_real_, slope_lrt_p_naive = NA_real_, slope_lrt_p = NA_real_)
+  if (!lavInspect(fit, "converged")) return(Empty)
+  tryCatch({
+    pt  <- parTable(fit)
+    Fix <- pt$op == "~~" & (grepl("Slope$", pt$lhs) | grepl("Slope$", pt$rhs)) & pt$free > 0
+    stopifnot(sum(Fix) == 2)                       # the slope variance and the intercept-slope covariance
+    pt$free[Fix] <- 0; pt$ustart[Fix] <- 0
+    pt$free[pt$free > 0] <- seq_len(sum(pt$free > 0))
+    pt$est <- pt$se <- pt$start <- NULL
+    Options <- fit@Options; Options$baseline <- FALSE   # the baseline model is only needed for CFI, which is not used here
+    Restricted <- lavaan(model = pt, slotOptions = Options, slotData = fit@Data, slotSampleStats = fit@SampleStats)
+    if (!lavInspect(Restricted, "converged")) return(Empty)
+    Test  <- lavTestLRT(Restricted, fit)           # scaled difference test, because the estimator is MLR
+    Chisq <- Test[2, "Chisq diff"]; Df <- Test[2, "Df diff"]
+    tibble(slope_lrt_chisq = Chisq, slope_lrt_df = Df,
+           slope_lrt_p_naive = pchisq(Chisq, Df, lower.tail = FALSE),
+           # the null puts the variance on the boundary of its range, so the reference distribution is a
+           # 50:50 mixture of chi-square(1) and chi-square(2) (Stoel et al., 2006)
+           slope_lrt_p = 0.5 * pchisq(Chisq, 1, lower.tail = FALSE) + 0.5 * pchisq(Chisq, 2, lower.tail = FALSE))
+  }, error = function(e) Empty)
+}
+
+# Wave1LatentVariance --------------------------------------------------------------------------------
+# Model-implied variance of the first-wave factor. Slope means and variances are divided by this (script
+# 3) to express them in first-assessment SD units; the raw values are in units of each construct's own
+# wave-1 disturbance and cannot be compared across constructs.
+Wave1LatentVariance <- function(fit) {
+  tryCatch({
+    LatentCov <- lavInspect(fit, "cov.lv")
+    FirstWave <- sort(grep("^W\\d\\d", rownames(LatentCov), value = TRUE))[1]
+    as.numeric(LatentCov[FirstWave, FirstWave])
+  }, error = function(e) NA_real_)
+}
+
+# DiagnoseOneUnivariate / DiagnoseUnivariate ---------------------------------------------------------
+# One row per univariate growth model: convergence, admissibility, N, iterations, fit, the slope mean and
+# variance with their tests, the level-slope correlation, and the wave-1 latent variance.
+# The likelihood-ratio test needs a second fit per model, so the rows are computed in the workers.
+DiagnoseOneUnivariate <- function(fit) {
+  conv <- lavInspect(fit, "converged")
+  pe   <- if (conv) parameterEstimates(fit) |> filter(grepl("Slope$", lhs), (op == "~~" & lhs == rhs) | op == "~1") else NULL
+  v    <- if (conv) pe |> filter(op == "~~") else NULL
+  m    <- if (conv) pe |> filter(op == "~1") else NULL
+  fm   <- if (conv) fitMeasures(fit, c("chisq", "df", "cfi", "rmsea")) else rep(NA_real_, 4)
+  ls   <- if (conv) tryCatch(standardizedSolution(fit) |> filter(op == "~~", grepl("Intercept$", lhs), grepl("Slope$", rhs)),
+                             error = function(e) NULL) else NULL
+  HasLS <- !is.null(ls) && nrow(ls) == 1
+  tibble(converged  = conv,
+         admissible = if (conv) suppressWarnings(lavInspect(fit, "post.check")) else NA,
+         N = lavInspect(fit, "nobs"),
+         iterations = lavInspect(fit, "iterations"),
+         chisq = fm[[1]], df = fm[[2]], cfi = fm[[3]], rmsea = fm[[4]],
+         slope_mean = if (conv) m$est else NA_real_, slope_mean_p = if (conv) m$pvalue else NA_real_,
+         slope_variance = if (conv) v$est else NA_real_, slope_variance_se = if (conv) v$se else NA_real_,
+         slope_variance_p = if (conv) v$pvalue else NA_real_,
+         w1_latent_var = if (conv) Wave1LatentVariance(fit) else NA_real_,
+         level_slope_r = if (HasLS) ls$est.std else NA_real_,
+         level_slope_r_p = if (HasLS) ls$pvalue else NA_real_) |> bind_cols(SlopeVarianceLRT(fit))
+}
+DiagnoseUnivariate <- function(Fits, Directory) {
+  Rows <- future_lapply(Fits, DiagnoseOneUnivariate, future.seed = TRUE, future.chunk.size = 1)
+  stopifnot(length(Rows) == nrow(Directory))
+  bind_cols(Directory |> select(RatingType, Construct), bind_rows(Rows))
+}
+
+# FamilySides ----------------------------------------------------------------------------------------
+# For each family used in a bivariate fit: does the child, and does the parent, have any data on THIS
+# model's indicators? (Not "any column of the data": a family can have data on other constructs.)
+FamilySides <- function(fit) {
+  CaseIndex <- lavInspect(fit, "case.idx")
+  Used      <- JoinedData[CaseIndex, lavNames(fit, "ov"), drop = FALSE]
+  IsParent  <- grepl("^[MD]_", names(Used))
+  data.frame(FAMID     = JoinedData$FAMID[CaseIndex],
+             HasChild  = rowSums(!is.na(Used[, !IsParent, drop = FALSE])) > 0,
+             HasParent = rowSums(!is.na(Used[,  IsParent, drop = FALSE])) > 0)
+}
+
+# DiagnoseBivariate ----------------------------------------------------------------------------------
+# One row of diagnostics for one bivariate model: convergence, admissibility, iterations, the number of
+# families contributing on each side, fit, both slope variances, the unstandardized slope covariance
+# with its test, the implied slope-slope correlation, and the smallest disturbance variance.
+DiagnoseBivariate <- function(i, fit) {
+  conv <- lavInspect(fit, "converged")
+  if (!conv) return(tibble(ModelName = i, converged = FALSE, iterations = lavInspect(fit, "iterations")))
+  pe  <- parameterEstimates(fit)
+  sl  <- pe |> filter(op == "~~", grepl("Slope$", lhs), grepl("Slope$", rhs))
+  vc  <- sl |> filter(lhs == rhs,  grepl("^Child", lhs))
+  vp  <- sl |> filter(lhs == rhs, !grepl("^Child", lhs))
+  cv  <- sl |> filter(lhs != rhs)
+  dst <- pe |> filter(op == "~~", lhs == rhs, grepl("^W\\d", lhs))
+  # Families contributing data on each side (FIML uses every family with data on either person)
+  Sides <- FamilySides(fit); HasChild <- Sides$HasChild; HasParent <- Sides$HasParent
+  fm <- fitMeasures(fit, c("chisq", "df", "cfi", "rmsea"))
+  tibble(ModelName = i,
+         converged = TRUE,
+         iterations = lavInspect(fit, "iterations"),
+         admissible = suppressWarnings(lavInspect(fit, "post.check")),
+         N_families = lavInspect(fit, "nobs"), N_child = sum(HasChild), N_parent = sum(HasParent),
+         N_both = sum(HasChild & HasParent),
+         chisq = fm[[1]], df = fm[[2]], cfi = fm[[3]], rmsea = fm[[4]],
+         child_slope_var = vc$est,  child_slope_var_se = vc$se,  child_slope_var_p = vc$pvalue,
+         parent_slope_var = vp$est, parent_slope_var_se = vp$se, parent_slope_var_p = vp$pvalue,
+         slope_cov = cv$est, slope_cov_se = cv$se, slope_cov_p = cv$pvalue,
+         slope_cov_ci.lower = cv$ci.lower, slope_cov_ci.upper = cv$ci.upper,
+         slope_r = suppressWarnings(cv$est / sqrt(vc$est * vp$est)),
+         min_disturbance = min(dst$est))
+}
+
+# FitAndExtractBivariate -----------------------------------------------------------------------------
+# Fits bivariate model i and keeps what later stages need: the standardized solution, the diagnostics
+# row, fit measures, and factor scores with each family's ID and its two FamilySides flags. Each model
+# is checkpointed: the fit goes to Fit_<i>.rds and the extract to Extract_<i>.rds, and a second call
+# returns the saved extract. Uses BivariateSyntaxStrings, BivariateFitDir and JoinedData.
+FitAndExtractBivariate <- function(i) {
+  ExtractFile <- file.path(BivariateFitDir, sprintf("Extract_%03d.rds", i))
+  if (file.exists(ExtractFile)) return(readRDS(ExtractFile))
+  fit <- FitModel(BivariateSyntaxStrings[i], JoinedData)
+  saveRDS(fit, file.path(BivariateFitDir, sprintf("Fit_%03d.rds", i)))
+  conv <- lavInspect(fit, "converged")
+  Extract <- list(
+    ModelName = i,
+    StandardizedSolution = if (conv) tryCatch(standardizedSolution(fit), error = function(e) NULL) else NULL,
+    Diagnostics = DiagnoseBivariate(i, fit),
+    FitMeasures = if (conv) as_tibble_row(c(unclass(fitMeasures(fit, c("df", "chisq", "rmsea", "cfi")))))
+                  else tibble(df = NA_real_, chisq = NA_real_, rmsea = NA_real_, cfi = NA_real_),
+    FactorScores = if (conv) tryCatch({
+        Scores <- as.data.frame(lavPredict(fit, type = "lv"))
+        Sides  <- FamilySides(fit)           # same families, same order (lavaan's case index)
+        stopifnot(nrow(Scores) == nrow(Sides))
+        cbind(Scores, Sides)
+      }, error = function(e) NULL) else NULL
+  )
+  saveRDS(Extract, ExtractFile)
+  Extract
+}
+# A saved bivariate fit, for looking at one model by hand
+LoadBivariateFit <- function(i) readRDS(file.path(BivariateFitDir, sprintf("Fit_%03d.rds", i)))
+
+# ExtractGrowthCorrelations --------------------------------------------------------------------------
+# The child-parent correlation between one growth factor ("Intercept" for levels, "Slope" for slopes)
+# from every bivariate model: standardized estimate, SE, p and 95% CI, one row per model, identified by
+# ModelName. A model that did not converge gets a row of NAs.
+ExtractGrowthCorrelations <- function(Extracts, Component) {
+  map_dfr(Extracts, function(Extract) {
+    Solution <- Extract$StandardizedSolution
+    Row <- if (is.null(Solution)) {
+      tibble(est.std = NA_real_, se = NA_real_, pvalue = NA_real_, ci.lower = NA_real_, ci.upper = NA_real_)
+    } else {
+      Solution |> filter(op == "~~", grepl(paste0(Component, "$"), lhs), grepl(paste0(Component, "$"), rhs), lhs != rhs)
+    }
+    stopifnot("Expected exactly one child-parent correlation per model" = nrow(Row) == 1)
+    tibble(ModelName = Extract$ModelName, GrowthComponent = Component,
+           est.std = Row$est.std, se = Row$se, pvalue = Row$pvalue, ci.lower = Row$ci.lower, ci.upper = Row$ci.upper)
+  }) |>
+    left_join(BivariateModelDirectory |>
+                select(ModelName, RatingType_Temp, Construct_Temp, RatingType_Pers, Construct_Pers, InformantRole, Tier),
+              by = "ModelName")
+}
+```
+
+## Check on the scale of the growth models
+
+```{r}
+# MarkerLoadingSyntax --------------------------------------------------------------------------------
+# Rewrites a growth model so that its scale is set by a loading instead of by the wave-1 disturbance:
+# parcel 1's loading is fixed to 1 at every wave and the wave-1 disturbance is freed. Returns NA if
+# parcel 1's loading is not equal across all waves in this model (the tuner freed it).
+MarkerLoadingSyntax <- function(Syntax) {
+  s <- gsub("NA\\*(\\S+_p1) \\+ [cMD]lambda1\\*\\1", "1*\\1", Syntax, perl = TRUE)
+  s <- gsub("(W01\\S+) ~~ 1\\*\\1", "\\1 ~~ NA*\\1", s, perl = TRUE)
+  Rewritten <- !grepl("[cMD]lambda1\\*", s) && !grepl("NA\\*\\S+_p1 \\+", s) && grepl("W01\\S+ ~~ NA\\*W01", s)
+  if (Rewritten) s else NA_character_
+}
+
+# CheckWave1Disturbance ------------------------------------------------------------------------------
+# Refits one univariate growth model with MarkerLoadingSyntax() and returns the wave-1 disturbance:
+# estimate, SE, 95% CI, and its share of the model-implied wave-1 variance.
+#   Task   list(Who = "Child" or "Parent", RatingType, Construct, Syntax)
+CheckWave1Disturbance <- function(Task) {
+  Row1 <- tibble(Who = Task$Who, RatingType = Task$RatingType, Construct = Task$Construct,
+                 check_applies = FALSE, check_converged = NA, check_admissible = NA,
+                 w1_disturbance = NA_real_, w1_disturbance_se = NA_real_,
+                 w1_disturbance_ci.lower = NA_real_, w1_disturbance_ci.upper = NA_real_,
+                 w1_disturbance_share = NA_real_)
+  SyntaxM <- MarkerLoadingSyntax(Task$Syntax)
+  if (is.na(SyntaxM)) return(Row1)
+  Row1$check_applies <- TRUE
+  Data <- if (Task$Who == "Child") ZTemperament else ZParentPersonality
+  fit <- tryCatch(FitModel(SyntaxM, Data, baseline = FALSE), error = function(e) NULL)
+  if (is.null(fit)) { Row1$check_converged <- FALSE; return(Row1) }
+  Row1$check_converged <- lavInspect(fit, "converged")
+  if (!Row1$check_converged) return(Row1)
+  Row1$check_admissible <- suppressWarnings(lavInspect(fit, "post.check"))
+  Disturbance <- parameterEstimates(fit) |> filter(op == "~~", lhs == rhs, grepl("^W01", lhs))
+  if (nrow(Disturbance) != 1) return(Row1)
+  Row1$w1_disturbance <- Disturbance$est; Row1$w1_disturbance_se <- Disturbance$se
+  Row1$w1_disturbance_ci.lower <- Disturbance$ci.lower; Row1$w1_disturbance_ci.upper <- Disturbance$ci.upper
+  Row1$w1_disturbance_share <- tryCatch(Disturbance$est / lavInspect(fit, "cov.lv")[Disturbance$lhs, Disturbance$lhs],
+                                        error = function(e) NA_real_)
+  Row1
+}
+```
+
+## Moderators
+
+```{r}
+# TestGroupDifference --------------------------------------------------------------------------------
+# One bivariate model, one grouping variable. Fits the two-group model with every parameter equal across
+# groups, and the same model with the slope-slope covariance free, and compares them (scaled chi-square
+# difference, 1 df). Slope variances are equal across groups in both, so a difference in the covariance
+# is a difference in the correlation.
+#   Input          list(ModelName, Syntax, ChildSlope, ParentSlope, SlopeCovariance)
+#   GroupVariable  column of JoinedData
+#   ResultDir      checkpoint folder: the result is saved there, and returned from there on a second call
+# Returns list(Test = one row: convergence, admissibility and iterations of both fits, chisq_diff,
+# df_diff, p; Groups = one row per group: the standardized slope-slope estimate in the free model).
+TestGroupDifference <- function(Input, GroupVariable, ResultDir) {
+  ResultFile <- file.path(ResultDir, sprintf("Test_%03d.rds", Input$ModelName))
+  if (file.exists(ResultFile)) return(readRDS(ResultFile))
+
+  # baseline = FALSE: the baseline model is only needed for CFI, which is not used here
+  Equal <- tryCatch(FitModel(Input$Syntax, JoinedData, group = GroupVariable, group.equal = GroupEqual, baseline = FALSE),
+                    error = function(e) conditionMessage(e))
+  Free  <- tryCatch(FitModel(Input$Syntax, JoinedData, group = GroupVariable, group.equal = GroupEqual, baseline = FALSE,
+                             group.partial = Input$SlopeCovariance),
+                    error = function(e) conditionMessage(e))
+  Describe <- function(fit) {
+    if (!inherits(fit, "lavaan")) return(list(converged = FALSE, admissible = NA, iterations = NA_integer_, error = as.character(fit)))
+    Converged <- lavInspect(fit, "converged")
+    list(converged = Converged,
+         admissible = if (Converged) suppressWarnings(lavInspect(fit, "post.check")) else NA,
+         iterations = as.integer(lavInspect(fit, "iterations")), error = NA_character_)
+  }
+  E <- Describe(Equal); Fr <- Describe(Free)
+
+  Difference <- c(chisq_diff = NA_real_, df_diff = NA_real_, p = NA_real_)
+  if (isTRUE(E$converged) && isTRUE(Fr$converged)) {
+    Difference <- tryCatch({
+      Comparison <- anova(Equal, Free)   # scaled difference test, because the estimator is MLR
+      c(chisq_diff = Comparison$`Chisq diff`[2], df_diff = Comparison$`Df diff`[2], p = Comparison$`Pr(>Chisq)`[2])
+    }, error = function(e) Difference)
+  }
+  Groups <- NULL
+  if (isTRUE(Fr$converged)) {
+    Groups <- standardizedSolution(Free) |>
+      filter(op == "~~", lhs == Input$ChildSlope, rhs == Input$ParentSlope) |>
+      # lavaan numbers groups in the order they first appear in the data, so the index is replaced by the group's code
+      transmute(ModelName = Input$ModelName, Moderator = GroupVariable,
+                group_value = as.character(lavInspect(Free, "group.label"))[group],
+                est.std, se, pvalue, ci.lower, ci.upper)
+  }
+  Result <- list(
+    Test = tibble(ModelName = Input$ModelName, Moderator = GroupVariable,
+                  equal_converged = E$converged, free_converged = Fr$converged,
+                  equal_admissible = E$admissible, free_admissible = Fr$admissible,
+                  equal_iterations = E$iterations, free_iterations = Fr$iterations,
+                  chisq_diff = Difference[["chisq_diff"]], df_diff = Difference[["df_diff"]], p = Difference[["p"]],
+                  error = dplyr::coalesce(E$error, Fr$error)),
+    Groups = Groups)
+  saveRDS(Result, ResultFile)
+  Result
+}
+
+# RunGroupModerator ----------------------------------------------------------------------------------
+# Every test for one grouping variable, and which of them are counted.
+#   Refit$Moderators TRUE: start over (the checkpoint folder is deleted first). FALSE: keep every test
+#   already on disk and run only the missing ones.
+# A test is counted (`valid`) only if both two-group models converged to admissible solutions and, in the
+# free model, each group's slope-slope correlation is within +/-1: the same standard as `interpretable`
+# for the pooled models.
+# Returns list(Tests, Groups).
+RunGroupModerator <- function(GroupVariable, ValueLabels) {
+  ResultDir <- Out(file.path("ModeratorTests", GroupVariable))
+  if (Refit$Moderators) unlink(ResultDir, recursive = TRUE)
+  dir.create(ResultDir, showWarnings = FALSE, recursive = TRUE)
+  Results <- RunCheckpointedStage(ModeratorInputs, TestGroupDifference, paste("Moderator", GroupVariable),
+                                  Workers = WorkersForGroupModels, GroupVariable = GroupVariable, ResultDir = ResultDir)
+  Groups <- map(Results, "Groups") |> bind_rows()
+  if (nrow(Groups) == 0) {   # no free model converged
+    Groups <- tibble(ModelName = integer(), Moderator = character(), group_value = character(), est.std = numeric(),
+                     se = numeric(), pvalue = numeric(), ci.lower = numeric(), ci.upper = numeric())
+  }
+  Groups <- Groups |>
+    mutate(group_label = LabelGroups(group_value, ValueLabels, GroupVariable), .after = group_value)
+  GroupSummary <- Groups |> group_by(ModelName) |>
+    summarise(n_groups = n(), groups_within_1 = all(abs(est.std) <= 1), .groups = "drop")
+  Tests <- map(Results, "Test") |> bind_rows() |>
+    left_join(GroupSummary, by = "ModelName") |>
+    mutate(valid = equal_converged & free_converged & (equal_admissible %in% TRUE) & (free_admissible %in% TRUE) &
+                   (n_groups %in% 2) & (groups_within_1 %in% TRUE) & !is.na(p))
+  stopifnot("A free two-group model does not have exactly one more parameter than the equal model" =
+              all(Tests$df_diff[!is.na(Tests$df_diff)] == 1),
+            "Tests and models are out of step" = setequal(Tests$ModelName, ModeratorModels$ModelName))
+  list(Tests = Tests, Groups = Groups)
+}
+
+# TestParentAge --------------------------------------------------------------------------------------
+# Does the slope-slope association depend on the parent's age? Regression of the child's slope factor
+# score on the parent's slope factor score, parent age at the first assessment, and their product.
+# Only families with data from both members in that model are used: a family without parent data still
+# gets a parent slope score, predicted entirely from the child's data, and such scores correlate with
+# the child's by construction. Parent age and the parent slope score are centred at their means, so the
+# product is not a near-copy of the slope score. The test is the unstandardized coefficient of the product.
+#   Input   list(ModelName, Scores = the factor scores saved by FitAndExtractBivariate, or NULL)
+# This is an ordinary regression with observed variables, so it is fit with sem() and its defaults.
+# Returns one row (ModelName, N, est, se, pvalue, CI), or NULL for a model that did not converge.
+TestParentAge <- function(Input) {
+  Scores <- Input$Scores
+  if (is.null(Scores)) return(NULL)   # the model did not converge
+  ChildSlopeColumn  <- grep("^Child.*Slope$", names(Scores), value = TRUE)
+  ParentSlopeColumn <- grep("^(Mom|Dad).*Slope$", names(Scores), value = TRUE)
+  stopifnot(length(ChildSlopeColumn) == 1, length(ParentSlopeColumn) == 1)
+  Ages <- if (startsWith(ParentSlopeColumn, "Mom")) InferredMomAges else InferredDadAges
+
+  Data <- Scores |>
+    filter(HasChild, HasParent) |>
+    transmute(FAMID, ChildSlope = .data[[ChildSlopeColumn]], ParentSlope = .data[[ParentSlopeColumn]]) |>
+    inner_join(Ages, by = "FAMID") |>
+    filter(!is.na(ParentAge)) |>
+    mutate(ParentSlope = ParentSlope - mean(ParentSlope), ParentAge = ParentAge - mean(ParentAge))
+  stopifnot(!anyDuplicated(Data$FAMID))
+
+  Empty <- tibble(ModelName = Input$ModelName, N = nrow(Data), est = NA_real_, se = NA_real_, pvalue = NA_real_,
+                  ci.lower = NA_real_, ci.upper = NA_real_)
+  Fit <- tryCatch(sem("ChildSlope ~ ParentSlope + ParentAge + ParentSlope:ParentAge",
+                      data = Data, missing = "fiml", estimator = "MLR"),
+                  error = function(e) NULL)
+  if (is.null(Fit) || !lavInspect(Fit, "converged")) return(Empty)
+  Row <- parameterEstimates(Fit) |> filter(op == "~", rhs == "ParentSlope:ParentAge")
+  if (nrow(Row) != 1) return(Empty)
+  tibble(ModelName = Input$ModelName, N = nrow(Data), est = Row$est, se = Row$se, pvalue = Row$pvalue,
+         ci.lower = Row$ci.lower, ci.upper = Row$ci.upper)
+}
+```
+
+# Stage 0: Data
+
+```{r}
+# Measurement models are tuned on the parcels in their original metric; growth models are fit to the same
+# parcels z-scored to the first assessment. All four files come from the same run of script 1.
+Temperament        <- read.csv(TemperamentFile)
+ZTemperament       <- read.csv(ZTemperamentFile)
+ParentPersonality  <- read.csv(PersonalityFile)
+ZParentPersonality <- read.csv(ZPersonalityFile)
+stopifnot(!anyDuplicated(Temperament$FAMID), !anyDuplicated(ZTemperament$FAMID),
+          !anyDuplicated(ParentPersonality$FAMID), !anyDuplicated(ZParentPersonality$FAMID),
+          identical(names(Temperament), names(ZTemperament)),
+          identical(names(ParentPersonality), names(ZParentPersonality)))
+
+# Every indicator the parent models will ask for must be in the files
+ExpectedParentParcels <- expand_grid(Parent = c("M", "D"), Wave = sub("W0", "W", Waves),
+                                     Trait = substr(ParentTraits, 1, 1), Parcel = 1:3) |>
+  mutate(Name = paste0(Parent, "_", Wave, "_", Trait, "_p", Parcel)) |> pull(Name)
+stopifnot("Parent parcels are missing from the personality files" = all(ExpectedParentParcels %in% names(ParentPersonality)))
+
+c(families_temperament = nrow(Temperament), families_personality = nrow(ParentPersonality))
+```
+
+# Stage 1: Measurement invariance, child temperament
+
+```{r}
+MeasurementModelTypes <- c("Configural", "Weak", "Strong", "Strict")
+
+# One row per informant x construct x model type, with that model's syntax blocks
+ModelDirectory <- expand_grid(RatingType = Informants, Construct = TemperamentConstructs,
+                              TypeOfMeasurementModel = MeasurementModelTypes) |>
+  mutate(ShortName = sapply(Construct, GetShortName),
+         NumberOfParcels = sapply(Construct, GetNumberOfParcels)) |>
+  rowwise() |>
+  mutate(MeasurementModelBlocks = list(GenerateBasicMeasurementModel(TypeOfMeasurementModel, Construct, Waves,
+                                                                     ShortName, RatingType, "child", NumberOfParcels))) |>
+  ungroup()
+
+# What one generated model looks like
+cat(FormatLavaanString(ModelDirectory$MeasurementModelBlocks[[3]]))
+```
+
+```{r}
+GlobalMeasurementInvariance <- FitOrLoad("GlobalMeasurementInvariance_Temperament", Refit$MeasurementInvariance,
+                                         RunMeasurementInvariance(ModelDirectory, Temperament, PersonPrefix = function(RatingType) "c"))
+
+TemperamentMISummary <- SummarizeInvariance(GlobalMeasurementInvariance)
+TemperamentMISummary |> count(MI_Status)
+TemperamentMISummary |> arrange(desc(NLoadingsFreed + NInterceptsFreed))
+write.csv(TemperamentMISummary, Out(paste0("MISummary_Temperament_", RunStamp, ".csv")), row.names = FALSE)
+if (any(grepl("FAILED", TemperamentMISummary$MI_Status))) {
+  warning("At least one temperament measurement model did not reach partial strong invariance. ",
+          "See MISummary_Temperament; those constructs need a decision before their growth models are used.")
+}
+```
+
+# Stage 2: Univariate growth models, child temperament
+
+Time is the mean age of the children at each wave, centered at the midpoint between the first and last wave, in years. The same time scores are used for the parents.
+
+```{r}
+AgeColumns    <- c("C01xactage", "C03xactage", "C05xactage", "C07xactage")
+MeanChildAges <- Temperament |> select(all_of(AgeColumns)) |> summarise(across(everything(), ~ mean(.x, na.rm = TRUE)))
+MeanChildAges
+ExactMidpoint <- MeanChildAges$C01xactage + (MeanChildAges$C07xactage - MeanChildAges$C01xactage) / 2
+CenteredSlopeWeights <- round(as.numeric(MeanChildAges[AgeColumns]) - ExactMidpoint, 5)
+CenteredSlopeWeights
+```
+
+```{r}
+# Fits each row's growth model. Returns the list of fits, in the order of the rows of Curves.
+FitUnivariateModels <- function(Curves, Data) {
+  future_lapply(Curves$UnivarGCSyntax, function(Blocks) FitModel(FormatLavaanString(Blocks), Data), future.seed = TRUE)
+}
+
+UnivariateTempCurves <- GlobalMeasurementInvariance |>
+  select(RatingType, Construct, MeasurementModel = FinalModel) |>
+  rowwise() |>
+  mutate(UnivarGCSyntax = list(GenerateUnivariateGrowthCurve(MeasurementModel, CenteredSlopeWeights,
+                                                             Construct, RatingType, "Child"))) |>
+  ungroup() |>
+  select(-MeasurementModel)
+
+UnivariateModelFitObjects <- FitOrLoad("UnivariateModelFitObjects_Temperament", Refit$Univariate,
+                                       FitUnivariateModels(UnivariateTempCurves, ZTemperament))
+stopifnot(length(UnivariateModelFitObjects) == nrow(UnivariateTempCurves))
+
+UnivariateDiagnostics_Temperament <- DiagnoseUnivariate(UnivariateModelFitObjects, UnivariateTempCurves)
+# The models to look at: not converged, inadmissible, or without reliable slope variance
+UnivariateDiagnostics_Temperament |> filter(!converged | !admissible | slope_variance <= 0 | slope_lrt_p >= .05)
+write.csv(UnivariateDiagnostics_Temperament, Out(paste0("UnivariateDiagnostics_Temperament_", RunStamp, ".csv")), row.names = FALSE)
+```
+
+# Stage 3: Parent personality
+
+The same two steps for each trait of each parent: three parcels per trait, label prefix `M` or `D`.
+
+```{r}
+ParentModelDirectory <- expand_grid(RatingType = Parents, Construct = ParentTraits,
+                                    TypeOfMeasurementModel = MeasurementModelTypes) |>
+  mutate(ShortName = substr(Construct, 1, 1)) |>
+  rowwise() |>
+  mutate(MeasurementModelBlocks = list(GenerateBasicMeasurementModel(TypeOfMeasurementModel, Construct, Waves, ShortName,
+                                                                     substr(RatingType, 1, 1), RatingType, 3))) |>
+  ungroup()
+
+ParentMeasurementInvariance <- FitOrLoad("ParentMeasurementInvariance", Refit$MeasurementInvariance,
+                                         RunMeasurementInvariance(ParentModelDirectory, ParentPersonality,
+                                                                  PersonPrefix = function(RatingType) substr(RatingType, 1, 1)))
+ParentMISummary <- SummarizeInvariance(ParentMeasurementInvariance)
+ParentMISummary
+write.csv(ParentMISummary, Out(paste0("MISummary_ParentPersonality_", RunStamp, ".csv")), row.names = FALSE)
+if (any(grepl("FAILED", ParentMISummary$MI_Status))) {
+  warning("At least one parent personality measurement model did not reach partial strong invariance.")
+}
+
+# Every loading and intercept that was freed, for children and parents
+FreedParameters <- bind_rows(ListFreedParameters(GlobalMeasurementInvariance), ListFreedParameters(ParentMeasurementInvariance))
+FreedParameters
+write.csv(FreedParameters, Out(paste0("FreedMeasurementParameters_", RunStamp, ".csv")), row.names = FALSE)
+```
+
+```{r}
+ParentUnivariateTempCurves <- ParentMeasurementInvariance |>
+  select(RatingType, Construct, MeasurementModel = FinalModel) |>
+  rowwise() |>
+  mutate(UnivarGCSyntax = list(GenerateUnivariateGrowthCurve(MeasurementModel, CenteredSlopeWeights,
+                                                             Construct, RatingType, RatingType))) |>
+  ungroup() |>
+  select(-MeasurementModel)
+
+ParentUnivariateModelFitObjects <- FitOrLoad("UnivariateModelFitObjects_ParentPersonality", Refit$Univariate,
+                                             FitUnivariateModels(ParentUnivariateTempCurves, ZParentPersonality))
+stopifnot(length(ParentUnivariateModelFitObjects) == nrow(ParentUnivariateTempCurves))
+
+UnivariateDiagnostics_Parent <- DiagnoseUnivariate(ParentUnivariateModelFitObjects, ParentUnivariateTempCurves)
+UnivariateDiagnostics_Parent |> filter(!converged | !admissible | slope_variance <= 0 | slope_lrt_p >= .05)
+write.csv(UnivariateDiagnostics_Parent, Out(paste0("UnivariateDiagnostics_ParentPersonality_", RunStamp, ".csv")), row.names = FALSE)
+```
+
+# Stage 4: Two side products
+
+## Wave-1 disturbance check
+
+The growth models set the latent scale by fixing the wave-1 disturbance variance to 1. That works only if there is occasion-specific variance at wave 1. Where the data put that variance at or below zero, a model scaled this way cannot converge. This is a diagnostic, not a change to the reported models: every univariate growth model is refit with the scale set by a loading, and the wave-1 disturbance is recorded. A negative estimate, or an interval that includes zero, in a construct whose reported model did not converge or was inadmissible, identifies the cause.
+
+```{r}
+Wave1Tasks <- c(
+  lapply(seq_len(nrow(UnivariateTempCurves)), function(i)
+    list(Who = "Child", RatingType = UnivariateTempCurves$RatingType[i], Construct = UnivariateTempCurves$Construct[i],
+         Syntax = FormatLavaanString(UnivariateTempCurves$UnivarGCSyntax[[i]]))),
+  lapply(seq_len(nrow(ParentUnivariateTempCurves)), function(i)
+    list(Who = "Parent", RatingType = ParentUnivariateTempCurves$RatingType[i], Construct = ParentUnivariateTempCurves$Construct[i],
+         Syntax = FormatLavaanString(ParentUnivariateTempCurves$UnivarGCSyntax[[i]]))))
+
+Wave1DisturbanceCheck <- future_lapply(Wave1Tasks, CheckWave1Disturbance, future.seed = TRUE, future.chunk.size = 1) |>
+  bind_rows() |>
+  left_join(bind_rows(UnivariateDiagnostics_Temperament |> mutate(Who = "Child"),
+                      UnivariateDiagnostics_Parent |> mutate(Who = "Parent")) |>
+              select(Who, RatingType, Construct, reported_converged = converged, reported_admissible = admissible,
+                     reported_iterations = iterations),
+            by = c("Who", "RatingType", "Construct"))
+stopifnot(nrow(Wave1DisturbanceCheck) == length(Wave1Tasks))
+
+# The rows worth reading: the reported model failed, or the wave-1 disturbance is not clearly positive
+Wave1DisturbanceCheck |>
+  filter(!reported_converged | !(reported_admissible %in% TRUE) | w1_disturbance_ci.lower <= 0) |>
+  arrange(w1_disturbance_share)
+write.csv(Wave1DisturbanceCheck, Out(paste0("Wave1DisturbanceCheck_", RunStamp, ".csv")), row.names = FALSE)
+```
+
+## Parent personality descriptives
+
+```{r}
+# Mean and SD of each trait at each assessment, from the parcels in their original metric (a person's
+# score is the mean of their available parcels). For the descriptives table in script 3.
+ParentDescriptives <- ParentPersonality |>
+  select(FAMID, matches("^[MD]_W[1357]_[EACNO]_p\\d$")) |>
+  pivot_longer(-FAMID, names_to = c("Parent", "Wave", "Trait", "Parcel"),
+               names_pattern = "^([MD])_W(\\d)_([EACNO])_p(\\d)$", values_to = "value") |>
+  group_by(FAMID, Parent, Wave, Trait) |>
+  summarise(score = if (all(is.na(value))) NA_real_ else mean(value, na.rm = TRUE), .groups = "drop") |>
+  group_by(Parent, Trait, Wave) |>
+  summarise(n = sum(!is.na(score)), M = mean(score, na.rm = TRUE), SD = sd(score, na.rm = TRUE), .groups = "drop") |>
+  mutate(Parent = c(M = "Mom", D = "Dad")[Parent],
+         Trait = c(E = "Extraversion", A = "Agreeableness", C = "Conscientiousness", N = "Neuroticism", O = "Openness")[Trait],
+         Wave = as.integer(Wave))
+ParentDescriptives
+write.csv(ParentDescriptives, Out(paste0("ParentPersonalityDescriptives_", RunStamp, ".csv")), row.names = FALSE)
+```
+
+# Stage 5: Bivariate growth models
+
+Every child construct under every informant is paired with every trait of each parent. `ModelName` is the model's ID from here on: every result carries it, and every join is on it.
+
+```{r}
+BivariateModelDirectory <- cross_join(UnivariateTempCurves, ParentUnivariateTempCurves, suffix = c("_Temp", "_Pers")) |>
+  mutate(
+    ModelName      = row_number(),
+    IsFocalPair    = paste(Construct_Temp, Construct_Pers) %in% paste(FocalPairs$Construct_Temp, FocalPairs$Construct_Pers),
+    InformantRole  = case_when(RatingType_Temp == PrimaryInformant ~ "primary",
+                               RatingType_Temp %in% RobustnessInformants ~ "robustness",
+                               TRUE ~ "comparison"),
+    Tier           = case_when(!Construct_Temp %in% TemperamentDomains ~ "supplemental_facet",
+                               IsFocalPair ~ "focal",
+                               TRUE ~ "secondary"),
+    InModeratorSet = !RatingType_Temp %in% RobustnessInformants) |>
+  rowwise() |>
+  mutate(BivariateModelSyntax = list(MakeBivariateModel("Child", Construct_Temp, UnivarGCSyntax_Temp,
+                                                        RatingType_Pers, Construct_Pers, UnivarGCSyntax_Pers))) |>
+  ungroup()
+BivariateModelDirectory |> count(InformantRole, Tier)
+
+stopifnot("Unexpected number of bivariate models" =
+            nrow(BivariateModelDirectory) == length(Informants) * length(TemperamentConstructs) * length(Parents) * length(ParentTraits),
+          "Every focal pair must be present for every informant and parent" =
+            sum(BivariateModelDirectory$Tier == "focal") ==
+              sum(FocalPairs$Construct_Temp %in% TemperamentConstructs & FocalPairs$Construct_Pers %in% ParentTraits) *
+              length(Informants) * length(Parents))
+```
+
+```{r}
+# One data set for the bivariate and two-group models: the z-scored temperament and parent parcels, by family
+stopifnot(setequal(ZTemperament$FAMID, ZParentPersonality$FAMID))
+JoinedData <- inner_join(ZTemperament, ZParentPersonality, by = "FAMID")
+stopifnot("A family appears more than once after the join" = !anyDuplicated(JoinedData$FAMID))
+# The group labels are looked up by the value in the data, so the keys of each label map must be exactly
+# the values that occur. (A map keyed 1/2 for data coded 0/1 would label one group NA.)
+stopifnot("NativityValueLabels does not match the values of C00Nativity" =
+            setequal(names(NativityValueLabels), as.character(na.omit(unique(JoinedData$C00Nativity)))),
+          "GenderValueLabels does not match the values of C00Gender" =
+            setequal(names(GenderValueLabels), as.character(na.omit(unique(JoinedData$C00Gender)))))
+```
+
+```{r}
+# Refit$Bivariate TRUE: start over (the checkpoint folder is deleted first). FALSE: keep every model
+# already on disk and fit only the missing ones.
+BivariateFitDir <- Out("BivariateFits")
+if (Refit$Bivariate) unlink(BivariateFitDir, recursive = TRUE)
+dir.create(BivariateFitDir, showWarnings = FALSE, recursive = TRUE)
+BivariateSyntaxStrings <- map_chr(BivariateModelDirectory$BivariateModelSyntax, FlattenListToLavaanString)
+
+BivariateExtracts <- RunCheckpointedStage(BivariateModelDirectory$ModelName, FitAndExtractBivariate, "Bivariate models")
+stopifnot("The fits and the model directory are out of step" =
+            identical(map_int(BivariateExtracts, "ModelName"), BivariateModelDirectory$ModelName))
+```
+
+```{r}
+# `interpretable` is the paper's "reportable" rule for a slope-slope correlation
+BivariateDiagnostics <- BivariateModelDirectory |>
+  select(ModelName, RatingType_Temp, Construct_Temp, RatingType_Pers, Construct_Pers, InformantRole, Tier) |>
+  left_join(map(BivariateExtracts, "Diagnostics") |> bind_rows(), by = "ModelName") |>
+  mutate(interpretable = converged & admissible & child_slope_var > 0 & parent_slope_var > 0 &
+                         !is.na(slope_r) & abs(slope_r) <= 1,
+         interpretable = ifelse(is.na(interpretable), FALSE, interpretable))
+if (any(!BivariateDiagnostics$converged)) {
+  warning(sum(!BivariateDiagnostics$converged), " bivariate model(s) did not converge. See BivariateModelDiagnostics.")
+}
+
+BivariateDiagnostics |>
+  summarise(n_models = n(),
+            not_converged = sum(!converged),
+            inadmissible = sum(converged & !admissible, na.rm = TRUE),
+            r_out_of_bounds = sum(abs(slope_r) > 1 | is.na(slope_r), na.rm = TRUE),
+            child_slope_var_ns = sum(child_slope_var_p >= .05, na.rm = TRUE),
+            parent_slope_var_ns = sum(parent_slope_var_p >= .05, na.rm = TRUE),
+            interpretable = sum(interpretable))
+BivariateDiagnostics |>
+  group_by(Tier, InformantRole, RatingType_Temp, RatingType_Pers) |>
+  summarise(n = n(), interpretable = sum(interpretable), median_N_parent = median(N_parent), .groups = "drop")
+write.csv(BivariateDiagnostics, Out(paste0("BivariateModelDiagnostics_", RunStamp, ".csv")), row.names = FALSE)
+```
+
+```{r}
+# Level-level correlations are reported for any model that converged to an admissible solution;
+# slope-slope correlations need the stricter `interpretable` rule.
+LevelLevelCorrs <- ExtractGrowthCorrelations(BivariateExtracts, "Intercept") |>
+  left_join(BivariateDiagnostics |> transmute(ModelName, reportable = converged & admissible), by = "ModelName")
+SlopeSlopeCorrs <- ExtractGrowthCorrelations(BivariateExtracts, "Slope") |>
+  left_join(BivariateDiagnostics |> transmute(ModelName, reportable = interpretable), by = "ModelName")
+write.csv(LevelLevelCorrs, Out(paste0("LevelLevelCorrelations_", RunStamp, ".csv")), row.names = FALSE)
+write.csv(SlopeSlopeCorrs, Out(paste0("SlopeSlopeCorrelations_", RunStamp, ".csv")), row.names = FALSE)
+
+SlopeSlopeCorrs |> filter(Tier == "focal") |> arrange(InformantRole, RatingType_Pers)
+```
+
+# Stage 6: Moderation by child nativity and child sex
+
+Moderation is tested only in the preregistered models whose pooled slope--slope correlation is reportable. Each test is one task: a worker fits both two-group models, compares them, and returns a few small tables. No fitted two-group model is kept.
+
+```{r}
+JoinedData |> count(C00Nativity)
+JoinedData |> count(C00Gender)
+
+# Everything is held equal across the two groups. Loadings and parcel intercepts that carry a label are
+# already equal through the label; "loadings" and "intercepts" here also cover the few the tuner freed
+# across waves (they stay free across waves and are equal across groups).
+GroupEqual <- c("loadings", "intercepts", "means", "residuals", "residual.covariances",
+                "lv.variances", "lv.covariances", "regressions")
+
+ModeratorModels <- BivariateModelDirectory |>
+  filter(InModeratorSet) |>
+  inner_join(BivariateDiagnostics |> filter(interpretable) |> select(ModelName), by = "ModelName")
+ModeratorInputs <- lapply(seq_len(nrow(ModeratorModels)), function(i) {
+  ChildSlope  <- paste0("Child", ModeratorModels$Construct_Temp[i], "Slope")
+  ParentSlope <- paste0(ModeratorModels$RatingType_Pers[i], ModeratorModels$Construct_Pers[i], "Slope")
+  list(ModelName       = ModeratorModels$ModelName[i],
+       Syntax          = FlattenListToLavaanString(ModeratorModels$BivariateModelSyntax[[i]]),
+       ChildSlope      = ChildSlope,
+       ParentSlope     = ParentSlope,
+       # written child ~~ parent, the order it has in the model syntax: lavaan ignores it the other way round
+       SlopeCovariance = paste(ChildSlope, "~~", ParentSlope))
+})
+nrow(ModeratorModels)
+```
+
+```{r}
+if (length(ModeratorInputs) > 0) {
+  NativityModerator <- RunGroupModerator("C00Nativity", NativityValueLabels)
+  GenderModerator   <- RunGroupModerator("C00Gender",   GenderValueLabels)
+  ModeratorTests          <- bind_rows(NativityModerator$Tests,  GenderModerator$Tests)
+  ModeratorGroupEstimates <- bind_rows(NativityModerator$Groups, GenderModerator$Groups)
+} else {   # no reportable preregistered model (can happen in a smoke test)
+  ModeratorTests <- tibble(ModelName = integer(), Moderator = character(), equal_converged = logical(), free_converged = logical(),
+                           equal_admissible = logical(), free_admissible = logical(), equal_iterations = integer(), free_iterations = integer(),
+                           chisq_diff = numeric(), df_diff = numeric(), p = numeric(), error = character(),
+                           n_groups = integer(), groups_within_1 = logical(), valid = logical())
+  ModeratorGroupEstimates <- tibble(ModelName = integer(), Moderator = character(), group_value = character(), group_label = character(),
+                                    est.std = numeric(), se = numeric(), pvalue = numeric(), ci.lower = numeric(), ci.upper = numeric())
+}
+StartWorkers()
+
+ModeratorTests |> group_by(Moderator) |>
+  summarise(models = n(), both_converged = sum(equal_converged & free_converged), counted = sum(valid),
+            significant_among_counted = sum(valid & p < Alpha), .groups = "drop")
+write.csv(ModeratorTests, Out(paste0("ModeratorTests_", RunStamp, ".csv")), row.names = FALSE)
+write.csv(ModeratorGroupEstimates, Out(paste0("ModeratorGroupEstimates_", RunStamp, ".csv")), row.names = FALSE)
+```
+
+# Stage 7: Moderation by parent age
+
+Parent age is age at the first assessment. For a parent who first took part later, it is the age at entry minus the time elapsed since the first assessment.
+
+```{r}
+ParentAgeData <- read_spss(ParentAgeFile)
+
+# Mean age of the mothers present at each wave, minus their mean age at wave 1: the time elapsed by each wave
+MeanParentAges    <- ParentAgeData |> filter(Gender == 1, PID != 10) |> select(contains("age")) |>
+  summarise(across(everything(), ~ mean(.x, na.rm = TRUE)))
+ElapsedTimeByWave <- MeanParentAges - MeanParentAges$w01age
+
+InferredW1Ages <- ParentAgeData |> filter(PID != 10) |>
+  rowwise() |>
+  mutate(
+    age_vals            = list(unlist(c_across(contains("age")))),
+    earliest_wave_index = which(!is.na(unlist(age_vals)))[1],
+    earliest_wave_age   = if (!is.na(earliest_wave_index)) unlist(age_vals)[earliest_wave_index] else NA_real_,
+    inferred_w01age     = if (!is.na(earliest_wave_age) & !is.na(earliest_wave_index)) {
+      as.numeric(earliest_wave_age - ElapsedTimeByWave[earliest_wave_index])
+    } else {
+      NA_real_
+    }
+  ) |>
+  ungroup() |> select(FAMID, PID, Gender, inferred_w01age)
+
+# One parent figure per family, so the join to the factor scores cannot duplicate a family.
+# Mothers: the original mother (PID 20). Fathers: the original father (PID 30) where there is one,
+# otherwise the lowest father-figure PID.
+InferredMomAges <- InferredW1Ages |> filter(Gender == 1, PID == 20) |>
+  select(FAMID, ParentAge = inferred_w01age)
+InferredDadAges <- InferredW1Ages |> filter(Gender == 2) |>
+  group_by(FAMID) |> slice_min(PID, n = 1, with_ties = FALSE) |> ungroup() |>
+  select(FAMID, ParentAge = inferred_w01age)
+stopifnot("More than one mother age per family" = !anyDuplicated(InferredMomAges$FAMID),
+          "More than one father age per family" = !anyDuplicated(InferredDadAges$FAMID))
+```
+
+```{r}
+options(future.globals.maxSize = 4000 * 1024^2)
+ParentAgeInputs <- lapply(BivariateExtracts, function(Extract) list(ModelName = Extract$ModelName, Scores = Extract$FactorScores))
+
+# Every test, identified by ModelName (not only the significant ones: counting tests needs all of them)
+AllParentAgeInteractions <- BivariateModelDirectory |>
+  select(ModelName, RatingType_Temp, Construct_Temp, RatingType_Pers, Construct_Pers) |>
+  inner_join(future_lapply(ParentAgeInputs, TestParentAge, future.seed = TRUE) |> bind_rows(), by = "ModelName")
+stopifnot(!anyDuplicated(AllParentAgeInteractions$ModelName))
+head(AllParentAgeInteractions)
+write.csv(AllParentAgeInteractions, Out(paste0("ParentAgeTests_", RunStamp, ".csv")), row.names = FALSE)
+```
+
+# Stage 8: Within-family correlations
+
+For each conceptually homotypic pair and each parent: within each family with both members' scores at three or more assessments, the correlation across assessments between the child's score and the parent's score. A score is the mean of the z-scored parcels at that assessment; the child's is the parent--child composite.
+
+```{r}
+# One family-by-wave table of scores: the mean of the parcels named <Prefix>_W<wave>_<Tag>_p<k>
+ScoresByWave <- function(Prefix, Tag, ScoreName) {
+  map_dfr(sub("W0", "W", Waves), function(Wave) {
+    Columns <- grep(paste0("^", Prefix, "_", Wave, "_", Tag, "_p\\d+$"), names(JoinedData), value = TRUE)
+    stopifnot(length(Columns) > 0)
+    Score <- rowMeans(JoinedData[Columns], na.rm = TRUE)
+    tibble(FAMID = JoinedData$FAMID, Wave = Wave, "{ScoreName}" := ifelse(is.nan(Score), NA_real_, Score))
+  })
+}
+WithinFamilyCorrelations <- function(ParentPrefix, Label) {
+  map_dfr(seq_len(nrow(FocalPairs)), function(k) {
+    Child  <- ScoresByWave(PrimaryInformant, GetShortName(FocalPairs$Construct_Temp[k]), "child")
+    Parent <- ScoresByWave(ParentPrefix, substr(FocalPairs$Construct_Pers[k], 1, 1), "parent")
+    inner_join(Child, Parent, by = c("FAMID", "Wave")) |>
+      filter(!is.na(child), !is.na(parent)) |>
+      group_by(FAMID) |>
+      filter(n() >= 3, sd(child) != 0, sd(parent) != 0) |>
+      summarise(Correlation = cor(child, parent), .groups = "drop") |>
+      mutate(Construct = TemperamentLabels[[FocalPairs$Construct_Temp[k]]],
+             Parent_Construct = FocalPairs$Construct_Pers[k], Label = Label)
+  })
+}
+CombinedData <- bind_rows(WithinFamilyCorrelations("M", "Child-Mother"), WithinFamilyCorrelations("D", "Child-Father"))
+
+FinalCorrTable <- CombinedData |>
+  group_by(Label, Construct, Parent_Construct) |>
+  summarise(MeanOfCorrelations = round(mean(Correlation, na.rm = TRUE), 2),
+            SDOfCorrelations   = round(sd(Correlation, na.rm = TRUE), 2),
+            Size = n(), .groups = "drop") |>
+  select(Label, Construct, MeanOfCorrelations, SDOfCorrelations, Size, Parent_Construct)
+FinalCorrTable
+write.csv(FinalCorrTable, Out(paste0("WithinFamilyCorrelations_", RunStamp, ".csv")), row.names = FALSE)
+```
+
+# Stage 9: The results file
+
+Script 3 reads this one file. It holds the family-level data (`JoinedData`), as does every saved fit in the output folder, so the output folder must not be shared.
+
+```{r}
+# What this run was
+writeLines(c(paste("RunStamp:", RunStamp),
+             paste("lavaan:", as.character(packageVersion("lavaan"))),
+             paste("GrowthModelBasis:", GrowthModelBasis),
+             paste("MaxIterations:", MaxIterations),
+             paste("BLAS:", tryCatch(sessionInfo()$BLAS, error = function(e) NA)),
+             paste("SmokeTest:", SmokeTest),
+             "", capture.output(sessionInfo())),
+           Out(paste0("RunEnvironment_", RunStamp, ".txt")))
+
+# The two-group test results, attached to the directory by model ID
+TestColumns <- function(GroupVariable, Prefix) {
+  ModeratorTests |> filter(Moderator == GroupVariable) |>
+    transmute(ModelName, "{Prefix}ChisqDiff" := chisq_diff, "{Prefix}P" := p)
+}
+
+ResultsForTables <- list(
+  RunStamp = RunStamp,
+  Config = list(GrowthModelBasis = GrowthModelBasis, MaxIterations = MaxIterations, SmokeTest = SmokeTest,
+                PrimaryInformant = PrimaryInformant, RobustnessInformants = RobustnessInformants,
+                TemperamentDomains = TemperamentDomains, FocalPairs = FocalPairs,
+                NativityValueLabels = NativityValueLabels, GenderValueLabels = GenderValueLabels),
+  Versions = list(lavaan = as.character(packageVersion("lavaan")), R = R.version.string),
+  Directory = BivariateModelDirectory |>
+    transmute(ModelName, RatingType_Temp, Construct_Temp, RatingType_Pers, Construct_Pers,
+              InformantRole, Tier, IsFocalPair, InModeratorSet,
+              Syntax = map_chr(BivariateModelSyntax, FlattenListToLavaanString)) |>
+    left_join(TestColumns("C00Nativity", "Nativity"), by = "ModelName") |>
+    left_join(TestColumns("C00Gender", "Gender"), by = "ModelName"),
+  Diagnostics     = BivariateDiagnostics,
+  LevelLevelCorrs = LevelLevelCorrs,
+  SlopeSlopeCorrs = SlopeSlopeCorrs,
+  ModeratorTests  = ModeratorTests,            # one row per model x grouping variable, with the `valid` flag
+  ModeratorGroups = ModeratorGroupEstimates,   # the standardized slope-slope estimate in each group
+  ParentAge       = AllParentAgeInteractions,  # one row per model
+  TemperamentMI = GlobalMeasurementInvariance |>
+    select(RatingType, Construct, MI_Status, StrictHolds, NLoadingsFreed, NInterceptsFreed, FitTable),
+  ParentMI = ParentMeasurementInvariance |>
+    select(RatingType, Construct, MI_Status, StrictHolds, NLoadingsFreed, NInterceptsFreed, FitTable),
+  FreedParameters       = FreedParameters,
+  UnivariateTemperament = UnivariateDiagnostics_Temperament,
+  UnivariateParent      = UnivariateDiagnostics_Parent,
+  Wave1DisturbanceCheck = Wave1DisturbanceCheck,
+  ParentDescriptives    = ParentDescriptives,
+  IntraDyadic  = FinalCorrTable,
+  SlopeWeights = CenteredSlopeWeights,
+  JoinedData   = JoinedData
+)
+stopifnot(!anyDuplicated(ResultsForTables$Directory$ModelName))
+saveRDS(ResultsForTables, Out(paste0("ResultsForTables_", RunStamp, ".rds")))
+# The full model directory (each model's syntax as blocks), for reference
+saveRDS(BivariateModelDirectory, Out(paste0("BivariateModelDirectory_", RunStamp, ".rds")))
+```
+
+# Who the "mother" and "father" are at each wave
+
+The Participants section states in how many families the mother or father figure changed between assessments. Those counts come from this cell. It needs the two person-ID files named in `config.R` and is skipped if they are not there.
+
+```{r}
+if (all(file.exists(MomPIDFile, DadPIDFile))) {
+  CheckMixing <- function(PIDs, Role) {
+    PIDs |>
+      select(FAMID, all_of(paste0("W0", c(1, 3, 5, 7), Role, "PID"))) |>
+      pivot_longer(-FAMID, values_to = "PID") |>
+      filter(!is.na(PID)) |>
+      group_by(FAMID) |>
+      summarise(n_people = n_distinct(PID), pids = paste(sort(unique(PID)), collapse = ", "), .groups = "drop")
+  }
+  MomCheck <- CheckMixing(read.csv(MomPIDFile), "Mom")
+  DadCheck <- CheckMixing(read.csv(DadPIDFile), "Dad")
+  print(count(MomCheck, n_people))   # families whose mother figure is more than one person across the four waves
+  print(count(DadCheck, n_people))
+  print(count(DadCheck, pids))       # how many families are 30 only, 31 only, and so on
+} else message("Person-ID files not found; the parent-figure check was skipped.")
+```

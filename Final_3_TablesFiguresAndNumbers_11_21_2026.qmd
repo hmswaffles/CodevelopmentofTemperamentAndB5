@@ -1,0 +1,1107 @@
+---
+title: "Parent Personality and Child Temperament Co-Development: Tables, Figure, and Numbers for the Text"
+author: ""
+format:
+  html:
+    code-tools: true
+    code-copy: true
+    code-line-numbers: true
+    theme: united
+    highlight-style: tango
+    df-print: paged
+    code-fold: show
+    toc: true
+    toc-float: true
+    self-contained: true
+---
+
+# What this script does
+
+Script 3 of 3. It reads `ResultsForTables_<RunStamp>.rds`, written by the last cell of script 2, and the descriptives written by script 1, and produces, in the output folder:
+
+| File | Contents |
+|------------------------------------|------------------------------------|
+| `Tables_MainText_<RunStamp>.docx` | The main-text tables, APA format, ready to paste |
+| `Tables_Supplement_<RunStamp>.docx` | The supplementary tables |
+| `Table_<number>_<RunStamp>.csv` | The cells of each table, as text |
+| `Figure_FocalSlopeCorrelations_<RunStamp>.png` / `.pdf` | The figure |
+| `NumbersForText_<RunStamp>.txt` / `.csv` | Every count and statistic the manuscript quotes |
+
+It fits almost nothing. The only models fit here are two checks: one model written out by hand (to verify the model generator in script 2) and the focal models under the earlier equal-disturbance specification.
+
+This script only presents results. It can be re-run as often as needed on the same results file; changing a table number, a label or a layout here does not call for a new run of scripts 1 and 2.
+
+**How it is organized.** Setup; formatting helpers; main-text tables and the figure; supplementary tables; counts for the text; the two checks; writing the files. Table numbers are set in one place (`TableNumbers`, below).
+
+# Setup
+
+```{r}
+source("config.R")   # RunStamp, paths, labels
+
+suppressPackageStartupMessages({
+  library(lavaan); library(psych); library(flextable); library(officer); library(tidyverse)
+})
+
+# ---- Settings for this script ----
+TableFont        <- "Times New Roman"
+TableFontSize    <- 10       # APA allows 8 to 12 points inside tables
+MinTableFontSize <- 8        # a table too wide for the page at TableFontSize is set smaller, down to this
+PageWidth        <- 9        # inches available to a table: US letter, landscape, 1-inch margins
+MinusSign        <- "\u2013" # how negative numbers are written in the tables: the manuscript uses an en dash ("\u2212" is the true minus sign)
+RefitChecks      <- FALSE    # FALSE reuses the saved fits of the two checks at the end of this script
+
+# Table numbers. Table 1 (the processes table) is written by hand in the manuscript.
+# Supplementary numbers S1 to S11 are the ones the earlier table files used; S12 and S13 are new.
+TableNumbers <- c(
+  Descriptives           = "2",     # main text
+  Levels                 = "3",
+  Slopes                 = "4",
+  Moderators             = "5",
+  ReporterComposition    = "S1",    # supplement
+  TemperamentInvariance  = "S2",
+  ParentInvariance       = "S3",
+  UnivariateGrowth       = "S4",
+  LevelGrid              = "S5",
+  SlopeGrid              = "S6",
+  BivariateDiagnostics   = "S7",
+  ModeratorBreakdown     = "S8",
+  WithinFamily           = "S9",
+  EarlierSpecification   = "S10",
+  Normality              = "S11",
+  TemperamentDescriptives = "S12",  # one table per informant: S12a, S12b, ...
+  FreedParameters        = "S13"
+)
+
+# ---- The results ----
+stopifnot("Output folder not found: run script 2 first (same RunStamp and SmokeTest in config.R)" = dir.exists(OutputDir))
+Res <- readRDS(Out(paste0("ResultsForTables_", RunStamp, ".rds")))
+Cfg <- Res$Config
+stopifnot("The results file is from a different run" = Res$RunStamp == RunStamp,
+          "The results file was written by an older version of script 2" =
+            all(c("ModeratorTests", "Wave1DisturbanceCheck", "ParentDescriptives", "FreedParameters") %in% names(Res)),
+          "config.R has changed since script 2 wrote the results file" =
+            identical(Cfg$PrimaryInformant, PrimaryInformant) && identical(Cfg$RobustnessInformants, RobustnessInformants) &&
+            identical(Cfg$TemperamentDomains, TemperamentDomains) && identical(Cfg$MaxIterations, MaxIterations) &&
+            identical(isTRUE(Cfg$SmokeTest), isTRUE(SmokeTest)))
+if (isTRUE(Cfg$SmokeTest)) warning("These results come from a SMOKE TEST run, not the full analysis.")
+
+# ---- Orders and labels ----
+InformantOrder   <- intersect(c(PrimaryInformant, "mom_dad_mean", RobustnessInformants, "child_mean"), unique(Res$Directory$RatingType_Temp))
+PreregInformants <- setdiff(InformantOrder, RobustnessInformants)   # the informants of the main-text tables
+ParentOrder      <- intersect(names(ParentNames), unique(Res$Directory$RatingType_Pers))
+TemperamentOrder <- unique(Res$Directory$Construct_Temp)
+TraitOrder       <- unique(Res$Directory$Construct_Pers)
+TempLabel <- function(x) LabelFrom(x, TemperamentLabels)
+# The primary informant, worded for notes (lower case) and for table titles (title case). Notes and titles
+# read these, so they cannot name a different informant from the one the tables are built on.
+PrimaryInformantLabel <- tolower(InformantNames[[PrimaryInformant]])
+PrimaryInformantTitle <- c(parent_child_mean = "the Parent–Child Composite", mom_dad_mean = "Parent Report",
+                           mom_only = "Mother-Only Report", child_mean = "Child Self-Report")[[PrimaryInformant]]
+
+# ---- Columns added to both univariate tables ----
+#   slope_variance_p_report         : the likelihood-ratio p value, and only where the variance estimate is positive
+#   slope_mean_w1, slope_variance_w1: the slope mean and variance in SD units of the latent construct at the first
+#     assessment. The raw estimates are in units of each construct's own wave-1 disturbance, which is a different
+#     share of the total variance for every construct, so raw values cannot be compared across constructs.
+AddSlopeP <- function(d) d |>
+  mutate(slope_variance_p_report = ifelse(slope_variance > 0, slope_lrt_p, NA_real_),
+         w1_ok             = !is.na(w1_latent_var) & w1_latent_var > 0,
+         slope_mean_w1     = ifelse(w1_ok, slope_mean / sqrt(ifelse(w1_ok, w1_latent_var, 1)), NA_real_),
+         slope_variance_w1 = ifelse(w1_ok, slope_variance / w1_latent_var, NA_real_))
+Res$UnivariateTemperament <- AddSlopeP(Res$UnivariateTemperament)
+Res$UnivariateParent      <- AddSlopeP(Res$UnivariateParent)
+```
+
+# Formatting helpers
+
+```{r}
+# ---- Number formats (APA 7) ----
+# Statistics that cannot exceed 1 (r, p, CFI, RMSEA) drop the leading zero; everything else keeps it.
+Minus     <- function(x) gsub("-", MinusSign, x, fixed = TRUE)
+FmtNoLead <- function(x, d = 2) ifelse(is.na(x), "", Minus(sub("^(-?)0\\.", "\\1.", formatC(x, format = "f", digits = d))))
+FmtNum    <- function(x, d = 2) ifelse(is.na(x), "", Minus(formatC(x, format = "f", digits = d)))
+FmtP      <- function(p) ifelse(is.na(p), "", ifelse(p < .001, "< .001", FmtNoLead(p, 3)))
+FmtInt    <- function(x) ifelse(is.na(x), "", formatC(x, format = "d", big.mark = ","))
+Dash      <- "\u2014"   # em dash: a cell with nothing to report
+Indent    <- "\u00a0\u00a0\u00a0"   # non-breaking spaces, for rows listed under a heading row
+# "r [lower, upper]", or a dash when the model's estimate is not reportable
+FmtRCI <- function(est, lo, hi, reportable) {
+  ifelse(!is.na(reportable) & reportable,
+         paste0(FmtNoLead(est), " [", FmtNoLead(lo), ", ", FmtNoLead(hi), "]"), Dash)
+}
+
+# ---- Column widths ----
+# Each column is made as wide as its widest cell, so that every body cell fits on one line. Widths are
+# worked out from the text itself (approximate character widths of Times New Roman), not from the fonts
+# installed on this computer, so the tables come out the same everywhere.
+TextWidth <- function(x, size) {   # inches; for text with line breaks, the widest line
+  OneLine <- function(s) {
+    ch <- strsplit(s, "")[[1]]
+    if (length(ch) == 0) return(0)
+    u <- rep(560, length(ch))                                   # anything not listed: Greek letters, symbols
+    u[grepl("[a-z]", ch)] <- 470
+    u[ch %in% c("f", "i", "j", "l", "r", "t")] <- 310
+    u[ch == "m"] <- 780; u[ch == "w"] <- 720
+    u[grepl("[A-Z]", ch)] <- 680
+    u[ch == "I"] <- 340; u[ch %in% c("M", "W")] <- 910
+    u[grepl("[0-9]", ch)] <- 500
+    u[ch %in% c(" ", "\u00a0", ".", ",", ";", ":", "'")] <- 265
+    u[ch %in% c("[", "]", "(", ")", "-", "/")] <- 335
+    u[ch == "\u2013"] <- 500; u[ch == "\u2014"] <- 1000; u[ch == "%"] <- 835
+    sum(u)
+  }
+  vapply(as.character(x), function(s) if (is.na(s) || !nzchar(s)) 0 else max(vapply(strsplit(s, "\n", fixed = TRUE)[[1]], OneLine, numeric(1))),
+         numeric(1), USE.NAMES = FALSE) / 1000 * size / 72
+}
+CellPaddingSides <- 3   # points of padding on the left and on the right of every cell
+ColumnWidths <- function(Body, Header, Size, SkipRows = integer(), WrapColumns = integer()) {
+  Rows <- setdiff(seq_len(nrow(Body)), SkipRows)
+  BodyNeed   <- vapply(Body, function(Column) max(TextWidth(Column[Rows], Size), 0), numeric(1))
+  # a column whose cells span several rows may wrap between words, so it only needs its widest word
+  for (j in WrapColumns) BodyNeed[j] <- max(TextWidth(unlist(strsplit(Body[[j]][Rows], " ", fixed = TRUE)), Size), 0)
+  # a header may wrap between words, onto at most about three lines
+  HeaderNeed <- vapply(Header, function(H) max(TextWidth(strsplit(H, "[ \n]")[[1]], Size), TextWidth(H, Size) / 3, 0), numeric(1))
+  IsSpacer   <- !nzchar(Header) & vapply(Body, function(Column) all(!nzchar(Column)), logical(1))
+  Need <- pmax(BodyNeed, HeaderNeed) * 1.04 + 2 * CellPaddingSides / 72   # 4% allowance: the character widths are approximate
+  Need[IsSpacer] <- 0.12
+  list(Need = unname(Need), IsSpacer = unname(IsSpacer))
+}
+
+# ---- APATable: builds one table, stores it for the Word files, and writes its cells to a csv ----
+#   Body          data frame of already-formatted character columns, in display order. An empty column
+#                 with an empty header is a spacer: it keeps the rules under two adjacent spanners apart.
+#   Header        column labels, one per column of Body
+#   Number, Title, Note   as they appear above and below the table
+#   Spanners      optional list of header rows above Header; each is list(labels = , widths = )
+#   BoldMask      optional logical matrix, same shape as Body: TRUE cells are bold
+#   ShadeMask     optional logical matrix, same shape as Body: TRUE cells are shaded grey
+#   MergeColumns  columns in which a value repeated on consecutive rows is shown once, in a cell spanning those rows
+#   GroupRows     rows that are headings inside the body: shown across the full width of the table
+#   LeftColumns   how many leading columns are left-aligned (the rest are centered)
+#   Where         "main" or "supplement": which Word file the table goes into
+AllTables <- list()
+APATable <- function(Body, Header, Number, Title, Note = NULL, Spanners = NULL, BoldMask = NULL, ShadeMask = NULL,
+                     MergeColumns = NULL, GroupRows = integer(), LeftColumns = 1, Where = c("main", "supplement")) {
+  Where <- match.arg(Where)
+  stopifnot(length(Header) == ncol(Body))
+  Body <- as.data.frame(lapply(Body, as.character), check.names = FALSE, stringsAsFactors = FALSE)
+  Body[is.na(Body)] <- ""
+  CsvOut <- Body; names(CsvOut) <- make.unique(ifelse(nzchar(Header), Header, "."))
+  write.csv(CsvOut, Out(paste0("Table_", gsub("[^A-Za-z0-9]", "", Number), "_", RunStamp, ".csv")), row.names = FALSE)
+  # In column labels, "p < .05" and the like stay on one line
+  KeepTogether <- function(x) gsub(" ([<>=]) ", "\u00a0\\1\u00a0", x)
+  Header <- KeepTogether(Header)
+  if (!is.null(Spanners)) for (r in seq_along(Spanners)) Spanners[[r]]$labels <- KeepTogether(Spanners[[r]]$labels)
+
+  # Font size and column widths: the largest size at which every body cell fits on one line within the page
+  for (Size in seq(TableFontSize, MinTableFontSize, by = -0.5)) {
+    Widths <- ColumnWidths(Body, Header, Size, SkipRows = GroupRows, WrapColumns = MergeColumns)
+    if (sum(Widths$Need) <= PageWidth) break
+  }
+  Fits <- sum(Widths$Need) <= PageWidth
+  Width <- Widths$Need
+  if (Fits) {   # spread what is left of the page over the text columns, up to 20% each
+    Text <- !Widths$IsSpacer
+    Width[Text] <- Width[Text] * min(1.2, (PageWidth - sum(Width[!Text])) / sum(Width[Text]))
+    OneLine <- setdiff(seq_len(ncol(Body)), MergeColumns)
+    Body[OneLine] <- lapply(Body[OneLine], function(Column) gsub(" ", "\u00a0", Column, fixed = TRUE))   # non-breaking: one line per cell
+  } else {
+    Width <- Width * PageWidth / sum(Width)
+    message("Table ", Number, " is too wide for one line per cell even at ", MinTableFontSize, " points; some cells will wrap.")
+  }
+
+  Keys <- paste0("c", seq_len(ncol(Body))); names(Body) <- Keys
+  Thin <- fp_border(color = "black", width = 0.75)
+  ft <- flextable(Body) |>
+    set_header_labels(values = setNames(as.list(Header), Keys)) |>
+    border_remove()
+  if (!is.null(Spanners)) for (S in rev(Spanners)) {
+    stopifnot(sum(S$widths) == ncol(Body))
+    ft <- add_header_row(ft, values = S$labels, colwidths = S$widths, top = TRUE)
+  }
+  ft <- ft |>
+    hline_top(part = "header", border = Thin) |>
+    hline_bottom(part = "header", border = Thin) |>
+    hline_bottom(part = "body", border = Thin)
+  # a rule under each spanner label, but not under the blank cells of a spanner row
+  if (!is.null(Spanners)) for (r in seq_along(Spanners)) {
+    Ends <- cumsum(Spanners[[r]]$widths); Starts <- Ends - Spanners[[r]]$widths + 1
+    for (k in which(nzchar(trimws(Spanners[[r]]$labels)))) {
+      ft <- hline(ft, i = r, j = Starts[k]:Ends[k], part = "header", border = Thin)
+    }
+  }
+  ft <- ft |>
+    font(fontname = TableFont, part = "all") |>
+    fontsize(size = Size, part = "all") |>
+    align(align = "center", part = "all") |>
+    align(j = seq_len(LeftColumns), align = "left", part = "all") |>
+    valign(valign = "bottom", part = "header") |>
+    padding(padding.top = 2, padding.bottom = 2, padding.left = CellPaddingSides, padding.right = CellPaddingSides, part = "all") |>
+    line_spacing(space = 1, part = "all")
+  if (!is.null(BoldMask)) {
+    stopifnot(all(dim(BoldMask) == dim(Body)))
+    for (j in seq_len(ncol(Body))) if (any(BoldMask[, j], na.rm = TRUE)) ft <- bold(ft, i = which(BoldMask[, j]), j = j, part = "body")
+  }
+  if (!is.null(ShadeMask)) {
+    stopifnot(all(dim(ShadeMask) == dim(Body)))
+    for (j in seq_len(ncol(Body))) if (any(ShadeMask[, j], na.rm = TRUE)) ft <- bg(ft, i = which(ShadeMask[, j]), j = j, bg = "#D9D9D9", part = "body")
+  }
+  if (!is.null(MergeColumns)) ft <- ft |> merge_v(j = MergeColumns, part = "body") |> valign(j = MergeColumns, valign = "top", part = "body")
+  for (g in GroupRows) ft <- ft |> merge_h_range(i = g, j1 = 1, j2 = ncol(Body), part = "body") |> align(i = g, align = "left", part = "body")
+  ft <- ft |> width(j = seq_len(ncol(Body)), width = Width) |> set_table_properties(layout = "fixed")
+
+  AllTables[[length(AllTables) + 1]] <<- list(Number = Number, Title = Title, Note = Note, Table = ft, Where = Where)
+  ft
+}
+
+# Writes one Word file: for each table, "Table N" in bold, the title in italics, the table, then the note.
+# Tables are written in the order of their numbers, whatever order they were built in.
+WriteTablesDocx <- function(Tables, File) {
+  Numbers <- vapply(Tables, function(Tb) Tb$Number, character(1))
+  Tables  <- Tables[order(as.numeric(gsub("\\D", "", Numbers)), Numbers)]
+  Plain  <- fp_text(font.family = TableFont, font.size = 12)
+  BoldT  <- update(Plain, bold = TRUE); ItalT <- update(Plain, italic = TRUE)
+  NoteT  <- fp_text(font.family = TableFont, font.size = TableFontSize)
+  NoteI  <- update(NoteT, italic = TRUE)
+  Doc <- read_docx() |>
+    body_set_default_section(prop_section(page_size = page_size(orient = "landscape"),
+                                          page_margins = page_mar(top = 1, bottom = 1, left = 1, right = 1)))
+  for (k in seq_along(Tables)) {
+    Tb <- Tables[[k]]
+    Doc <- Doc |>
+      body_add_fpar(fpar(ftext(paste("Table", Tb$Number), BoldT))) |>
+      body_add_fpar(fpar(ftext(Tb$Title, ItalT))) |>
+      body_add_flextable(Tb$Table, align = "left")
+    if (!is.null(Tb$Note)) Doc <- body_add_fpar(Doc, fpar(ftext("Note. ", NoteI), ftext(Tb$Note, NoteT)))
+    if (k < length(Tables)) Doc <- body_add_break(Doc)
+  }
+  print(Doc, target = File)
+  invisible(File)
+}
+
+# ---- Numbers for the text ----
+# Say() records one line of NumbersForText: which part of the manuscript it belongs to, what it is, and the value.
+Numbers <- tibble(section = character(), what = character(), value = character())
+Say <- function(section, what, value) {
+  Numbers <<- add_row(Numbers, section = section, what = what, value = as.character(value))
+  invisible(value)
+}
+XofY <- function(x, y) paste0(x, " of ", y, " (", ifelse(y > 0, formatC(100 * x / y, format = "f", digits = 1), "NA"), "%)")
+```
+
+# The correlations, assembled
+
+```{r}
+# One row per bivariate model and growth component, with everything the tables need.
+#   reportable   set in script 2: a level correlation needs a converged, admissible model; a slope
+#                correlation also needs both slope variances positive and the estimate within +/-1
+#   Significant  reportable and p < Alpha
+#   Cell         "r [lower, upper]", or a dash where the estimate is not reportable
+Corrs <- bind_rows(Res$LevelLevelCorrs, Res$SlopeSlopeCorrs) |>
+  mutate(Significant = reportable & !is.na(pvalue) & pvalue < Alpha,
+         Cell = FmtRCI(est.std, ci.lower, ci.upper, reportable)) |>
+  left_join(Res$Diagnostics |> select(ModelName, N_families, N_child, N_parent, N_both), by = "ModelName") |>
+  mutate(RatingType_Temp = factor(RatingType_Temp, levels = InformantOrder),
+         RatingType_Pers = factor(RatingType_Pers, levels = ParentOrder),
+         Construct_Temp  = factor(Construct_Temp, levels = TemperamentOrder),
+         Construct_Pers  = factor(Construct_Pers, levels = TraitOrder))
+stopifnot(!any(is.na(Corrs$RatingType_Temp)), !any(is.na(Corrs$RatingType_Pers)))
+Slopes <- Corrs |> filter(GrowthComponent == "Slope")
+Levels <- Corrs |> filter(GrowthComponent == "Intercept")
+Focal  <- Corrs |> filter(Tier == "focal") |> arrange(Construct_Temp, RatingType_Pers)
+```
+
+# Main text
+
+Table 1 is the processes table, written by hand in the manuscript.
+
+## Descriptive statistics
+
+```{r}
+# Scale descriptives from script 1 (child temperament, every informant) and script 2 (parent personality).
+# Script 1 names the two broad domains by their parcel tags, EC and NEM.
+TemperamentDescriptives <- read.csv(TemperamentDescriptivesFile) |>
+  mutate(Construct = LabelFrom(Construct, c(EC = "EffortfulControl", NEM = "NegativeEmotionality")))
+WaveNumbers <- as.integer(sub("W", "", Waves))
+AgeLabels   <- paste("Age", WaveAges[Waves])
+
+# One row per scale; for each assessment, a spacer column and then the statistics named in Stats.
+#   Long   one row per scale x wave: Row (the scale's label), Wave, and one formatted column per statistic
+BlocksByWave <- function(Long, Stats) {
+  Scales <- unique(Long$Row)
+  Wide <- tibble(Row = Scales)
+  for (w in WaveNumbers) {
+    Block <- Long[Long$Wave == w, ]
+    Block <- as.data.frame(Block[match(Scales, Block$Row), Stats, drop = FALSE])
+    Block[is.na(Block)] <- ""                      # a scale with no data at this assessment
+    names(Block) <- paste0("W", w, "_", Stats)
+    Wide <- bind_cols(Wide, tibble("Gap{w}" := rep("", length(Scales))), as_tibble(Block))
+  }
+  Wide
+}
+# Stacks several such blocks, each under a heading row. Returns the body and the positions of the heading rows.
+StackUnderHeadings <- function(Blocks) {
+  Body <- NULL; GroupRows <- integer()
+  for (Heading in names(Blocks)) {
+    HeadingRow <- Blocks[[Heading]][1, ]; HeadingRow[1, ] <- ""; HeadingRow$Row <- Heading
+    GroupRows <- c(GroupRows, NROW(Body) + 1)
+    Body <- bind_rows(Body, HeadingRow, Blocks[[Heading]] |> mutate(Row = paste0(Indent, Row)))
+  }
+  list(Body = Body, GroupRows = GroupRows)
+}
+DescriptivesTable <- function(Stacked, Stats, StatLabels, FirstHeader, ...) {
+  APATable(Stacked$Body, c(FirstHeader, rep(c("", StatLabels), length(WaveNumbers))), GroupRows = Stacked$GroupRows,
+           Spanners = list(list(labels = c("", as.vector(rbind("", AgeLabels))), widths = c(1, rep(c(1, length(Stats)), length(WaveNumbers))))), ...)
+}
+
+ChildRows <- TemperamentDescriptives |>
+  filter(Informant == PrimaryInformant, Construct %in% TemperamentDomains) |>
+  arrange(match(Construct, TemperamentDomains), Wave) |>
+  transmute(Row = TempLabel(Construct), Wave, n = FmtInt(n), M = FmtNum(M), SD = FmtNum(SD))
+ParentRows <- function(P) Res$ParentDescriptives |>
+  filter(Parent == P) |> arrange(match(Trait, c("Extraversion", "Agreeableness", "Conscientiousness", "Neuroticism", "Openness")), Wave) |>
+  transmute(Row = Trait, Wave, n = FmtInt(n), M = FmtNum(M), SD = FmtNum(SD))
+MainStats <- c("n", "M", "SD")
+Blocks <- c(setNames(list(BlocksByWave(ChildRows, MainStats)), paste0("Child temperament (", PrimaryInformantLabel, ")")),
+            setNames(lapply(names(ParentNames), function(P) BlocksByWave(ParentRows(P), MainStats)), paste(ParentNames, "personality")))
+
+PrimaryReliability <- TemperamentDescriptives |> filter(Informant == PrimaryInformant, Construct %in% TemperamentDomains)
+RangeText <- function(x) paste(FmtNoLead(range(x, na.rm = TRUE)), collapse = " to ")
+DescriptivesTable(StackUnderHeadings(Blocks), MainStats, MainStats, "Measure", Number = TableNumbers[["Descriptives"]], Where = "main",
+                  Title = "Descriptive Statistics for Child Temperament Domains and Parent Personality Traits at Each Assessment",
+                  Note = paste0("Scores are in the original response metric. Child temperament scores are the mean of all available item ratings on the 1–4 scale; ",
+                                "parent personality scores are the mean of the parcels of each trait. n = number of families with a score. ",
+                                "Across the four assessments, Cronbach's α for the child domains ranged from ", RangeText(PrimaryReliability$alpha),
+                                " and McDonald's ω from ", RangeText(PrimaryReliability$omega), " (Table ", TableNumbers[["TemperamentDescriptives"]], "a)."))
+
+# Reliabilities for the Method section
+for (Src in InformantOrder) {
+  d <- TemperamentDescriptives |> filter(Informant == Src)
+  Say("Reliability", paste0(InformantNames[[Src]], ": alpha / omega across ages, domains"),
+      paste0(RangeText(d$alpha[d$Construct %in% TemperamentDomains]), " / ", RangeText(d$omega[d$Construct %in% TemperamentDomains])))
+  Say("Reliability", paste0(InformantNames[[Src]], ": alpha / omega across ages, facets"),
+      paste0(RangeText(d$alpha[!d$Construct %in% TemperamentDomains]), " / ", RangeText(d$omega[!d$Construct %in% TemperamentDomains])))
+  Lowest <- d |> slice_min(alpha, n = 1, with_ties = FALSE)
+  Say("Reliability", paste0(InformantNames[[Src]], ": lowest alpha"), paste0(FmtNoLead(Lowest$alpha), " (", TempLabel(Lowest$Construct), ", age ", WaveAges[[sprintf("W%02d", Lowest$Wave)]], ")"))
+}
+```
+
+## Level and slope correlations
+
+```{r}
+# GridTable: rows = child construct x parent trait; under each parent, one column of "r [CI]" per informant.
+#   d         rows of Corrs for one growth component
+#   Sources   the informants to show, in column order
+#   ShadeAllSignificant   shade a parent's cells in rows where the correlation is significant, with the same
+#                         sign, under every informant shown
+# Returns (invisibly) how many rows are shaded for each parent.
+GridTable <- function(d, Sources, Number, Title, Note, Where, ShadeAllSignificant = FALSE) {
+  d <- d |> filter(RatingType_Temp %in% Sources) |> arrange(Construct_Temp, Construct_Pers)
+  Rows <- d |> distinct(Construct_Temp, Construct_Pers)
+  RowKey <- function(x) paste(x$Construct_Temp, x$Construct_Pers)
+  Body <- tibble(Child = TempLabel(as.character(Rows$Construct_Temp)), Trait = as.character(Rows$Construct_Pers))
+  Bold <- Shade <- matrix(FALSE, nrow(Rows), 2)
+  Header <- c("Child construct", "Parent trait"); SpanLabels <- ""; SpanWidths <- 2; NShaded <- integer()
+  for (P in ParentOrder) {
+    # One column per informant, in the order of the table's rows
+    Column <- function(Value, Missing) matrix(unlist(lapply(Sources, function(S) {
+      x <- d[d$RatingType_Pers == P & d$RatingType_Temp == S, ]
+      v <- x[[Value]][match(RowKey(Rows), RowKey(x))]; v[is.na(v)] <- Missing; v
+    })), nrow = nrow(Rows))
+    Cells <- Column("Cell", Dash); Significant <- Column("Significant", FALSE); Estimate <- Column("est.std", 0)
+    AllSignificant <- rowSums(Significant) == length(Sources) & abs(rowSums(sign(Estimate))) == length(Sources)
+    NShaded[[P]] <- sum(AllSignificant)
+    Cells <- as.data.frame(Cells, stringsAsFactors = FALSE); names(Cells) <- paste(P, Sources)
+    Body   <- bind_cols(Body, tibble("Gap{P}" := rep("", nrow(Rows))), as_tibble(Cells))
+    Bold   <- cbind(Bold, FALSE, Significant)
+    Shade  <- cbind(Shade, FALSE, matrix(ShadeAllSignificant & AllSignificant, nrow(Rows), length(Sources)))
+    Header <- c(Header, "", LabelFrom(Sources, InformantNames))
+    SpanLabels <- c(SpanLabels, "", ParentNames[[P]]); SpanWidths <- c(SpanWidths, 1, length(Sources))
+  }
+  APATable(Body, Header, Number = Number, Title = Title, Note = Note, Where = Where,
+           Spanners = list(list(labels = SpanLabels, widths = SpanWidths)),
+           BoldMask = Bold, ShadeMask = Shade, MergeColumns = 1, LeftColumns = 2)
+  invisible(NShaded)
+}
+
+# The notes of the two main-text tables, as worded in the manuscript
+GrowthModelPhrase <- "in second-order bivariate latent growth curve models, with time centered at the midpoint of the age 10 to 16 period."
+CIPhrase   <- paste0("95% confidence intervals are in brackets, and bold indicates p < ", sub("^0", "", format(Alpha)), ".")
+LevelNote  <- paste("Values are model-estimated correlations between the latent levels (intercepts) of child temperament and parent personality", GrowthModelPhrase, CIPhrase,
+                    "A dash indicates a model that did not converge or converged to an inadmissible solution.",
+                    "Column headings under each parent give the informant for child temperament.")
+SlopeNote  <- paste("Values are model-estimated correlations between the latent slopes of child temperament and parent personality", GrowthModelPhrase, CIPhrase,
+                    "A dash indicates a model whose estimate could not be interpreted as a correlation (nonconvergence, an inadmissible solution, a nonpositive slope variance, or an estimate outside ±1).",
+                    "Confidence intervals that extend beyond ±1 reflect imprecise estimates.",
+                    "Column headings under each parent give the informant for child temperament.")
+NumberWord <- function(n) if (n >= 1 && n <= 4) c("one", "two", "three", "four")[n] else as.character(n)
+ShadeNote  <- paste("Shaded cells mark correlations that were significant under all", NumberWord(length(PreregInformants)), "informants for that parent.")
+RobustNote <- "The mother-only report was not preregistered and is included as a robustness check."
+
+DomainLevels <- Levels |> filter(Tier != "supplemental_facet")
+DomainSlopes <- Slopes |> filter(Tier != "supplemental_facet")
+ShadedLevels <- GridTable(DomainLevels, PreregInformants, TableNumbers[["Levels"]], "Dyadic Level–level Correlations Between Child Temperament and Parent Personality",
+                          paste(LevelNote, ShadeNote), "main", ShadeAllSignificant = TRUE)
+ShadedSlopes <- GridTable(DomainSlopes, PreregInformants, TableNumbers[["Slopes"]], "Dyadic Slope–slope Correlations Between Child Temperament and Parent Personality",
+                          paste(SlopeNote, ShadeNote), "main", ShadeAllSignificant = TRUE)
+NDomainPairs <- nrow(distinct(DomainLevels, Construct_Temp, Construct_Pers))
+for (P in ParentOrder) {
+  Say("Domain pairs", paste0("Level-level significant under all ", NumberWord(length(PreregInformants)), " preregistered informants: ", ParentNames[[P]]), XofY(ShadedLevels[[P]], NDomainPairs))
+  Say("Domain pairs", paste0("Slope-slope significant under all ", NumberWord(length(PreregInformants)), " preregistered informants: ", ParentNames[[P]]), XofY(ShadedSlopes[[P]], NDomainPairs))
+}
+
+# The conceptually homotypic pairs
+for (Comp in c("Slope", "Intercept")) for (Src in InformantOrder) for (P in ParentOrder) {
+  d <- Focal |> filter(GrowthComponent == Comp, RatingType_Temp == Src, RatingType_Pers == P)
+  Say("Focal pairs", paste0(ifelse(Comp == "Slope", "Slope-slope", "Level-level"), " significant: ",
+                            InformantNames[[Src]], ", ", ParentNames[[P]]),
+      paste0(XofY(sum(d$Significant), nrow(d)), "; not reportable: ", sum(!d$reportable),
+             "; range of r: ", paste(FmtNoLead(range(d$est.std[d$reportable])), collapse = " to ")))
+}
+```
+
+## Figure. Slope correlations of the conceptually homotypic pairs, by informant
+
+```{r}
+PairLabel <- function(d) paste0(TempLabel(as.character(d$Construct_Temp)), " – ", d$Construct_Pers)
+FigData <- Slopes |> filter(Tier == "focal", reportable)
+FigData <- FigData |>
+  mutate(Pair = factor(PairLabel(FigData), levels = unique(PairLabel(FigData))),
+         Source = factor(LabelFrom(as.character(RatingType_Temp), InformantNames), levels = rev(LabelFrom(InformantOrder, InformantNames))),
+         Parent = factor(LabelFrom(as.character(RatingType_Pers), ParentNames), levels = ParentNames[ParentOrder]))
+AxisLabel <- function(b) sub("^(-?)0\\.", "\\1.", formatC(b, format = "f", digits = 1))
+FocalFigure <- ggplot(FigData, aes(x = est.std, y = Source, shape = Parent)) +
+  geom_vline(xintercept = 0, linewidth = 0.3) +
+  geom_errorbarh(aes(xmin = pmax(ci.lower, -1), xmax = pmin(ci.upper, 1)), height = 0, linewidth = 0.4,
+                 position = position_dodge(width = 0.55)) +
+  geom_point(size = 2.2, fill = "white", position = position_dodge(width = 0.55)) +
+  scale_shape_manual(values = c(16, 21)[seq_along(levels(FigData$Parent))]) +
+  scale_x_continuous(limits = c(-1, 1), breaks = seq(-1, 1, 0.5), labels = AxisLabel) +
+  facet_wrap(~ Pair, ncol = 2) +
+  labs(x = "Slope–slope correlation (95% CI)", y = NULL, shape = NULL) +
+  theme_classic(base_size = 11, base_family = "serif") +
+  theme(legend.position = "bottom", strip.background = element_blank(), strip.text = element_text(face = "bold", hjust = 0),
+        panel.spacing = unit(1, "lines"))
+FocalFigure
+ggsave(Out(paste0("Figure_FocalSlopeCorrelations_", RunStamp, ".png")), FocalFigure, width = 6.5, height = 5, dpi = 300)
+ggsave(Out(paste0("Figure_FocalSlopeCorrelations_", RunStamp, ".pdf")), FocalFigure, width = 6.5, height = 5)
+# For the figure note: intervals are cut off at +/-1 for display; models whose estimate was not reportable are omitted.
+Say("Figure", "Focal slope models omitted from the figure as not reportable", sum(Slopes$Tier == "focal" & !Slopes$reportable))
+```
+
+## Moderators
+
+```{r}
+ModeratorLevels <- c("Child sex", "Child nativity", "Parent age")
+GroupModeratorNames <- c(C00Gender = "Child sex", C00Nativity = "Child nativity")
+
+# The models in which moderation is tested: preregistered, with a reportable pooled slope correlation
+# (a difference in a correlation that cannot be estimated in the full sample cannot be interpreted).
+ModelsTested <- Res$Directory |> filter(InModeratorSet) |>
+  inner_join(Res$Diagnostics |> filter(interpretable) |> select(ModelName), by = "ModelName") |>
+  select(ModelName, RatingType_Temp, Construct_Temp, RatingType_Pers, Construct_Pers, Tier)
+
+# Which tests are counted. Child sex and child nativity: both two-group models converged to admissible
+# solutions and each group's slope correlation in the free model is within +/-1 (`valid`, set in script 2).
+# Parent age: the regression was estimable. Every test is matched to its model by ModelName.
+GroupTests <- Res$ModeratorTests |>
+  transmute(ModelName, Moderator = unname(GroupModeratorNames[Moderator]), p, Counted = valid,
+            Reason = case_when(valid ~ "counted",
+                               !(equal_converged & free_converged) ~ "a two-group model did not converge",
+                               !(equal_admissible %in% TRUE & free_admissible %in% TRUE) ~ "a two-group model was inadmissible",
+                               !(groups_within_1 %in% TRUE) ~ "a group's correlation was outside ±1",
+                               TRUE ~ "no test statistic"))
+AgeTests <- Res$ParentAge |>
+  transmute(ModelName, Moderator = "Parent age", p = pvalue, Counted = !is.na(pvalue),
+            Reason = ifelse(Counted, "counted", "regression not estimable"))
+stopifnot(!anyDuplicated(GroupTests[c("ModelName", "Moderator")]), !anyDuplicated(AgeTests$ModelName))
+AllTests <- tidyr::crossing(ModelsTested, Moderator = ModeratorLevels) |>
+  left_join(bind_rows(GroupTests, AgeTests), by = c("ModelName", "Moderator")) |>
+  mutate(Counted = Counted %in% TRUE, Reason = ifelse(is.na(Reason), "not run", Reason),
+         Moderator = factor(Moderator, levels = ModeratorLevels))
+for (M in ModeratorLevels) {
+  x <- AllTests |> filter(Moderator == M)
+  Say("Moderators", paste(M, "- reportable preregistered models / tests counted"), paste(nrow(x), "/", sum(x$Counted)))
+  if (any(!x$Counted)) Say("Moderators", paste(M, "- tests not counted, by reason"),
+                           paste(names(table(x$Reason[!x$Counted])), table(x$Reason[!x$Counted]), sep = " = ", collapse = "; "))
+}
+
+# Benjamini-Hochberg within moderator, over the tests counted
+Mod <- AllTests |> filter(Counted) |>
+  group_by(Moderator) |> mutate(pBH = p.adjust(p, method = "BH")) |> ungroup() |>
+  mutate(Sig = p < Alpha)
+
+# The number of tests differs by moderator, so each cell gives the count out of its own total
+KofN <- function(k, n) ifelse(n > 0, paste0(k, " of ", n, " (", FmtNum(100 * k / pmax(n, 1), 1), "%)"), Dash)
+ModTable <- Mod |> group_by(Moderator, .drop = FALSE) |>
+  summarise(nAll = n(), nMom = sum(RatingType_Pers == "Mom"), nDad = sum(RatingType_Pers == "Dad"), nMatched = sum(Tier == "focal"),
+            kAll = sum(Sig), kMom = sum(Sig & RatingType_Pers == "Mom"), kDad = sum(Sig & RatingType_Pers == "Dad"),
+            kMatched = sum(Sig & Tier == "focal"),
+            NSurvive = sum(pBH < Alpha), MinBH = if (n() > 0) min(pBH) else NA_real_, .groups = "drop")
+if (nrow(Mod) > 0) {
+  Body <- ModTable |>
+    transmute(Moderator = as.character(Moderator),
+              Gap1 = "",
+              All = KofN(kAll, nAll), Mothers = KofN(kMom, nMom), Fathers = KofN(kDad, nDad),
+              Matched = KofN(kMatched, nMatched),
+              Gap2 = "",
+              Survive = ifelse(nAll > 0, FmtInt(NSurvive), Dash), MinBH = FmtP(MinBH))
+  APATable(Body, c("Moderator", "", "All models", "Mother models", "Father models", "Conceptually homotypic models", "",
+                   "Models with p < .05", "Smallest adjusted p"),
+           Spanners = list(list(labels = c("", "", "Number of models with p < .05 before correction", "", "After correction"), widths = c(1, 1, 4, 1, 2))),
+           Number = TableNumbers[["Moderators"]], Where = "main",
+           Title = "Tests of Whether Slope–Slope Correlations Differed by Child Sex, Child Nativity, or Parent Age",
+           Note = paste0("Each cell gives the number of models with p < .05 out of the number of tests counted. ",
+                         "Tests were run in the preregistered models with a reportable slope correlation. ",
+                         "For child sex and child nativity, each test compares a two-group model in which the slope covariance is equal across groups ",
+                         "with one in which it is free (scaled chi-square difference, 1 df); a test was counted only if both models converged to ",
+                         "admissible solutions and the slope correlation in each group was within ±1. For parent age, each test is the parent slope × parent age ",
+                         "interaction in a regression of child slope factor scores on parent slope factor scores. ",
+                         "The conceptually homotypic models are Effortful Control–Conscientiousness, Negative Emotionality–Neuroticism, ",
+                         "Surgency–Extraversion, and Affiliation–Agreeableness, for each parent, under each of three informants. ",
+                         "The correction is Benjamini–Hochberg, applied within moderator. Tests within a row are not independent: ",
+                         "the same child construct appears under three informants and with several parent traits."))
+
+  # Supplementary breakdown by set of models and informant, same tests
+  Body <- Mod |> group_by(Moderator, Tier, RatingType_Temp) |>
+    summarise(Tested = n(), Significant = sum(Sig), .groups = "drop") |>
+    arrange(Moderator, match(Tier, c("focal", "secondary", "supplemental_facet")), match(RatingType_Temp, InformantOrder)) |>
+    transmute(Moderator = as.character(Moderator),
+              Tier = recode(Tier, focal = "Conceptually homotypic pairs", secondary = "Other domain pairs", supplemental_facet = "Facet pairs"),
+              Source = LabelFrom(RatingType_Temp, InformantNames),
+              Percent = FmtNum(100 * Significant / Tested, 1),      # computed before the counts become text
+              Tested = FmtInt(Tested), Significant = FmtInt(Significant)) |>
+    select(Moderator, Tier, Source, Tested, Significant, Percent)
+  APATable(Body, c("Moderator", "Set of models", "Informant", "Tests counted", "p < .05", "% significant"), Number = TableNumbers[["ModeratorBreakdown"]],
+           Title = "Moderation Tests by Set of Models and Informant", LeftColumns = 3, Where = "supplement",
+           Note = paste0("Uncorrected tests. See Table ", TableNumbers[["Moderators"]], " for which tests were counted and for the corrected results."))
+} else message("No moderator test was counted in this run (expected in a smoke test); the moderator tables were skipped.")
+
+for (r in seq_len(nrow(ModTable))) {
+  M <- as.character(ModTable$Moderator[r]); Row <- ModTable[r, ]
+  Say("Moderators", paste(M, "- significant among the tests counted"), XofY(Row$kAll, Row$nAll))
+  Say("Moderators", paste(M, "- expected by chance at alpha"), FmtNum(Alpha * Row$nAll, 1))
+  Say("Moderators", paste(M, "- mother models / father models / conceptually homotypic models"),
+      paste(XofY(Row$kMom, Row$nMom), XofY(Row$kDad, Row$nDad), XofY(Row$kMatched, Row$nMatched), sep = " / "))
+  Say("Moderators", paste(M, "- significant after Benjamini-Hochberg; smallest adjusted p"),
+      paste0(Row$NSurvive, "; ", FmtP(Row$MinBH)))
+}
+
+# Where the uncorrected nativity results fall (for the paragraph that describes them)
+NatHits <- Mod |> filter(Moderator == "Child nativity", Sig)
+if (nrow(Res$ModeratorGroups) > 0 && nrow(NatHits) > 0) {
+  NatGroups <- Res$ModeratorGroups |> filter(Moderator == "C00Nativity", ModelName %in% NatHits$ModelName) |>
+    group_by(ModelName) |>
+    summarise(Opposite = n() == 2 && prod(sign(est.std)) < 0, .groups = "drop")
+  NatHits <- left_join(NatHits, NatGroups, by = "ModelName")
+  for (P in ParentOrder) {
+    d <- NatHits |> filter(RatingType_Pers == P)
+    Say("Moderators", paste0("Child nativity - ", ParentNames[[P]], " models: parent traits among the significant"),
+        paste(names(table(d$Construct_Pers)), table(d$Construct_Pers), sep = " = ", collapse = "; "))
+    Say("Moderators", paste0("Child nativity - ", ParentNames[[P]], " models: opposite-signed group estimates"),
+        paste0(sum(d$Opposite, na.rm = TRUE), " of ", nrow(d)))
+  }
+  Say("Moderators", "Child nativity - child constructs among the significant",
+      paste(names(table(NatHits$Construct_Temp)), table(NatHits$Construct_Temp), sep = " = ", collapse = "; "))
+  PairsByInformant <- NatHits |> filter(RatingType_Pers == "Mom") |> count(Construct_Temp, Construct_Pers, name = "n_informants")
+  Say("Moderators", "Child nativity - mother models: construct pairs significant under two or more informants",
+      paste0(sum(PairsByInformant$n_informants >= 2), " pairs (", sum(PairsByInformant$n_informants[PairsByInformant$n_informants >= 2]), " models)"))
+}
+```
+
+# Supplement
+
+## Who rated the child at each assessment
+
+```{r}
+if (file.exists(ReporterCompositionFile)) {
+  RC <- read.csv(ReporterCompositionFile)
+  Body <- RC |> transmute(Wave = as.integer(wave), `Approximate age` = unname(WaveAges[sprintf("W%02d", as.integer(wave))]),
+                          Child = FmtInt(n_child_self_report), Mother = FmtInt(n_mother_report), Father = FmtInt(n_father_report))
+  APATable(Body, c("Wave", "Approximate age", "Child self-report", "Mother report", "Father report"), Number = TableNumbers[["ReporterComposition"]],
+           Title = "Number of Families With Temperament Ratings From Each Reporter at Each Assessment",
+           Note = "Fathers were not asked to rate their child's temperament at ages 10 and 12.", Where = "supplement")
+  Say("Sample", "Families with father report of child temperament, by wave", paste(paste0("W", as.integer(RC$wave), ": ", RC$n_father_report), collapse = "; "))
+} else warning("Reporter composition file not found: ", ReporterCompositionFile)
+```
+
+## Descriptive statistics and reliabilities of every temperament scale
+
+```{r}
+# One table per informant: every construct, with the facets of the two broad domains listed under them
+FacetsOf <- list(EffortfulControl = c("Activation", "Attentional", "Inhibitory"), NegativeEmotionality = c("Fear", "Frustration", "DepressedM"))
+ScaleOrder <- c("EffortfulControl", FacetsOf$EffortfulControl, "NegativeEmotionality", FacetsOf$NegativeEmotionality,
+                "Aggression", "Shyness", "Surgency", "Affiliation")
+stopifnot(setequal(ScaleOrder, unique(TemperamentDescriptives$Construct)))
+FullStats <- c("n", "M", "SD", "alpha", "omega")
+for (k in seq_along(InformantOrder)) {
+  Src <- InformantOrder[k]
+  Long <- TemperamentDescriptives |> filter(Informant == Src) |>
+    arrange(match(Construct, ScaleOrder), Wave) |>
+    transmute(Row = paste0(ifelse(Construct %in% unlist(FacetsOf), Indent, ""), TempLabel(Construct)), Wave,
+              n = FmtInt(n), M = FmtNum(M), SD = FmtNum(SD), alpha = FmtNoLead(alpha), omega = FmtNoLead(omega))
+  Wide <- BlocksByWave(Long, FullStats)
+  APATable(Wide, c("Scale", rep(c("", "n", "M", "SD", "α", "ω"), length(WaveNumbers))),
+           Spanners = list(list(labels = c("", as.vector(rbind("", AgeLabels))), widths = c(1, rep(c(1, length(FullStats)), length(WaveNumbers))))),
+           Number = paste0(TableNumbers[["TemperamentDescriptives"]], letters[k]), Where = "supplement",
+           Title = paste0("Descriptive Statistics and Reliabilities of the Child Temperament Scales: ", InformantNames[[Src]]),
+           Note = paste("Scale scores are the mean of all available item ratings on the 1–4 response scale, pooled over the raters this informant includes.",
+                        "α = Cronbach's alpha; ω = McDonald's omega from a one-factor model. Both are computed on the items, each item averaged over the raters who answered it.",
+                        "Surgency is the six items administered at all four ages.",
+                        if (Src %in% c("parent_child_mean", "mom_dad_mean")) "Fathers rated the child only at ages 14 and 16."))
+}
+```
+
+## Measurement invariance
+
+```{r}
+# MITable: the fit of the four invariance models of every construct, four rows per construct.
+#   MI              Res$TemperamentMI or Res$ParentMI
+#   WhoMap, WhoOrder   display names and order of the informants (or parents)
+#   ConstructLabel  function giving a construct's display name
+MITable <- function(MI, WhoMap, WhoOrder, ConstructLabel, Number, Title) {
+  Long <- MI |> mutate(o1 = match(Construct, unique(MI$Construct)), o2 = match(RatingType, WhoOrder)) |> arrange(o1, o2) |>
+    select(RatingType, Construct, MI_Status, NLoadingsFreed, NInterceptsFreed, FitTable) |>
+    unnest(FitTable) |>
+    group_by(RatingType, Construct) |> mutate(dCFI = CFI - lag(CFI)) |> ungroup()
+  First <- !duplicated(paste(Long$RatingType, Long$Construct))
+  Body <- Long |> transmute(Construct = ifelse(First, ConstructLabel(Construct), ""), Source = ifelse(First, LabelFrom(RatingType, WhoMap), ""),
+                            Model = Model, `Chi-square` = FmtNum(Chi.Square), df = FmtInt(df), CFI = FmtNoLead(CFI, 3), RMSEA = FmtNoLead(RMSEA, 3),
+                            dCFI = ifelse(is.na(dCFI), "", FmtNoLead(dCFI, 3)),
+                            Outcome = ifelse(First, recode(MI_Status, strong = "Strong", partial_strong = "Partial strong",
+                                                           FAILED_weak = "Not met (weak)", FAILED_strong = "Not met (strong)", FAILED_nonconvergence = "Not estimable (nonconvergence)"), ""),
+                            Freed = ifelse(First, paste0(NLoadingsFreed, " / ", NInterceptsFreed), ""))
+  APATable(Body, c("Construct", "Informant", "Model", "χ²", "df", "CFI", "RMSEA", "ΔCFI", "Invariance reached", "Loadings / intercepts freed"),
+           Number = Number, Title = Title, LeftColumns = 3, Where = "supplement",
+           Note = paste("ΔCFI is the change from the model in the row above; a decrease smaller than .01 was taken to support the more constrained model.",
+                        "Growth models were built on the strong (or partial strong) model; the strict model is shown for information."))
+}
+MITable(Res$TemperamentMI, InformantNames, InformantOrder, TempLabel, TableNumbers[["TemperamentInvariance"]], "Longitudinal Measurement Invariance of Child Temperament, by Informant")
+MITable(Res$ParentMI, ParentNames, ParentOrder, identity, TableNumbers[["ParentInvariance"]], "Longitudinal Measurement Invariance of Parent Personality")
+
+for (Nm in c("TemperamentMI", "ParentMI")) {
+  M <- Res[[Nm]]
+  Say("Invariance", paste(Nm, "status counts"), paste(names(table(M$MI_Status)), table(M$MI_Status), sep = " = ", collapse = "; "))
+  Say("Invariance", paste(Nm, "largest number of parameters freed in one model (loadings + intercepts)"), max(M$NLoadingsFreed + M$NInterceptsFreed))
+  Say("Invariance", paste(Nm, "models where strict invariance also held"), XofY(sum(M$StrictHolds), nrow(M)))
+}
+
+# Which loadings and intercepts were freed
+Freed <- Res$FreedParameters
+Say("Invariance", "Loadings / intercepts freed over time, all models", paste(sum(Freed$Freed == "loading"), "/", sum(Freed$Freed == "intercept")))
+if (nrow(Freed) > 0) {
+  Body <- Freed |>
+    arrange(match(RatingType, c(InformantOrder, ParentOrder)), match(Construct, c(TemperamentOrder, TraitOrder)), match(Freed, c("loading", "intercept")), Wave, Parcel) |>
+    transmute(Who = LabelFrom(RatingType, c(InformantNames, ParentNames)), Construct = TempLabel(Construct),
+              Parameter = ifelse(Freed == "loading", "Loading", "Intercept"), Parcel = FmtInt(Parcel),
+              Age = as.character(WaveAges[sprintf("W%02d", Wave)]))
+  APATable(Body, c("Informant or parent", "Construct", "Parameter freed", "Parcel", "Age at which it was freed"),
+           Number = TableNumbers[["FreedParameters"]], LeftColumns = 3, Where = "supplement",
+           Title = "Loadings and Parcel Intercepts Freed Over Time to Reach Partial Invariance",
+           Note = "A freed parameter is estimated separately at the age shown and remains equal across the other ages.")
+}
+```
+
+## Univariate growth models
+
+```{r}
+UniChild <- Res$UnivariateTemperament |>
+  mutate(Group = "Child temperament", Who = LabelFrom(RatingType, InformantNames), Label = TempLabel(Construct),
+         o1 = match(Construct, TemperamentOrder), o2 = match(RatingType, InformantOrder))
+UniParent <- Res$UnivariateParent |>
+  mutate(Group = "Parent personality", Who = LabelFrom(RatingType, ParentNames), Label = Construct,
+         o1 = match(Construct, TraitOrder), o2 = match(RatingType, ParentOrder))
+UniChildDomains <- UniChild |> filter(Construct %in% TemperamentDomains)
+
+Growth <- bind_rows(UniChild, UniParent) |> arrange(Group, o1, o2)
+Body <- Growth |>
+  transmute(Construct = Label, Informant = Who, N = FmtInt(N),
+            `Slope M` = FmtNum(slope_mean_w1, 3), `p` = FmtP(slope_mean_p),
+            `Slope variance` = FmtNum(slope_variance_w1, 3), `p ` = FmtP(slope_variance_p_report),
+            CFI = FmtNoLead(cfi, 3), RMSEA = FmtNoLead(rmsea, 3))
+APATable(Body, c("Construct", "Informant", "N", "Slope M", "p", "Slope variance", "p", "CFI", "RMSEA"), Number = TableNumbers[["UnivariateGrowth"]],
+         Title = "Univariate Growth Models for Every Child Temperament Construct and Parent Personality Trait", LeftColumns = 2, Where = "supplement",
+         Note = paste("Estimates are from univariate second-order linear growth models, expressed in standard deviation units of the latent construct at the first assessment.",
+                      "Time is in years, centered at the midpoint of the study, so the slope mean is change in first-assessment standard deviations per year.",
+                      "The p value for a variance is from a scaled likelihood-ratio test against a model with the slope variance and intercept-slope covariance fixed to zero, referred to a 50:50 mixture of chi-square distributions with 1 and 2 degrees of freedom; it is omitted where the variance estimate was not positive."))
+
+Say("Growth", "Univariate models not converged or inadmissible",
+    sum(!c(Res$UnivariateTemperament$converged, Res$UnivariateParent$converged) |
+          !c(Res$UnivariateTemperament$admissible, Res$UnivariateParent$admissible), na.rm = TRUE))
+SayByModel <- function(What, d, Value) Say("Growth", What, paste(d |> arrange(o2, o1) |> mutate(s = paste0(Who, " ", Label, " = ", {{ Value }})) |> pull(s), collapse = "; "))
+SaySignificant <- function(What, d) Say("Growth", What, paste(d |> group_by(Who) |> summarise(x = XofY(sum(slope_variance_p_report < Alpha, na.rm = TRUE), n())) |>
+                                                               mutate(s = paste0(Who, ": ", x)) |> pull(s), collapse = "; "))
+# Slope SDs: the square root of the unrounded rescaled variance; where the variance estimate is not positive there is no SD
+SlopeSD <- function(v) ifelse(!is.na(v) & v > 0, FmtNum(sqrt(pmax(v, 0)), 3), "variance not positive")
+SaySignificant("Child domain models with significant slope variance (by source)", UniChildDomains)
+SaySignificant("Parent trait models with significant slope variance (by parent)", UniParent)
+# Magnitudes, in first-assessment SD units (the only units in which they can be compared across constructs)
+SayByModel("Parent slope variances in first-assessment SD units", UniParent, FmtNum(slope_variance_w1, 3))
+SayByModel("Child domain slope variances in first-assessment SD units", UniChildDomains, FmtNum(slope_variance_w1, 3))
+SayByModel("Parent slope SDs in first-assessment SDs per year", UniParent, SlopeSD(slope_variance_w1))
+SayByModel("Child domain slope SDs in first-assessment SDs per year", UniChildDomains, SlopeSD(slope_variance_w1))
+SayByModel("Child domain slope means in first-assessment SDs per year (p)", UniChildDomains, paste0(FmtNum(slope_mean_w1, 3), " (", FmtP(slope_mean_p), ")"))
+SayByModel("Parent slope means in first-assessment SDs per year (p)", UniParent, paste0(FmtNum(slope_mean_w1, 3), " (", FmtP(slope_mean_p), ")"))
+SayByModel("Child domain level-slope correlations (p)", UniChildDomains, paste0(FmtNoLead(level_slope_r), " (", FmtP(level_slope_r_p), ")"))
+SayByModel("Parent level-slope correlations (p)", UniParent, paste0(FmtNoLead(level_slope_r), " (", FmtP(level_slope_r_p), ")"))
+```
+
+## Every level and slope correlation
+
+```{r}
+GridTable(Levels, InformantOrder, TableNumbers[["LevelGrid"]], "Level Correlations Between Every Child Temperament Construct and Parent Personality Trait, by Informant and Parent",
+          paste(LevelNote, RobustNote), "supplement")
+GridTable(Slopes, InformantOrder, TableNumbers[["SlopeGrid"]], "Slope Correlations Between Every Child Temperament Construct and Parent Personality Trait, by Informant and Parent",
+          paste(SlopeNote, RobustNote), "supplement")
+```
+
+## Fit and diagnostics of every bivariate model
+
+```{r}
+Dg <- Res$Diagnostics |>
+  mutate(o0 = match(RatingType_Temp, InformantOrder), o1 = match(Construct_Temp, TemperamentOrder),
+         o2 = match(RatingType_Pers, ParentOrder), o3 = match(Construct_Pers, TraitOrder)) |>
+  arrange(o0, o1, o2, o3)
+Body <- Dg |> transmute(Source = LabelFrom(RatingType_Temp, InformantNames), `Child construct` = TempLabel(Construct_Temp),
+                        Parent = LabelFrom(RatingType_Pers, ParentNames), `Parent trait` = Construct_Pers, N = FmtInt(N_both),
+                        `Chi-square` = FmtNum(chisq), df = FmtInt(df), CFI = FmtNoLead(cfi, 3), RMSEA = FmtNoLead(rmsea, 3),
+                        `Child slope variance` = FmtNum(child_slope_var, 3), `Parent slope variance` = FmtNum(parent_slope_var, 3),
+                        `Slope covariance (SE)` = ifelse(is.na(slope_cov), "", paste0(FmtNum(slope_cov, 3), " (", FmtNum(slope_cov_se, 3), ")")), p = FmtP(slope_cov_p),
+                        Reportable = ifelse(interpretable, "Yes", "No"))
+APATable(Body, c("Informant", "Child construct", "Parent", "Parent trait", "N", "χ²", "df", "CFI", "RMSEA", "Child slope variance",
+                 "Parent slope variance", "Slope covariance (SE)", "p", "Reportable"),
+         Number = TableNumbers[["BivariateDiagnostics"]], Title = "Fit and Diagnostics for Every Bivariate Growth Model", LeftColumns = 4, Where = "supplement",
+         Note = paste("N = families with data from both the child and the parent. The slope covariance is unstandardized; its Wald test is a cross-check on the test of the",
+                      "standardized estimate reported in the main tables. Variances and the covariance are in each model's own latent metric and are not comparable across rows.",
+                      "Reportable = converged, admissible, both slope variances positive, and an implied correlation within ±1."))
+```
+
+## Within-family correlations
+
+```{r}
+ID <- Res$IntraDyadic
+if (!is.null(ID) && nrow(ID) > 0) {
+  Body <- ID |> transmute(Dyad = Label, `Child construct` = TempLabel(Construct), `Parent trait` = Parent_Construct,
+                          M = FmtNoLead(MeanOfCorrelations), SD = FmtNoLead(SDOfCorrelations), `Number of dyads` = FmtInt(Size))
+  APATable(Body, c("Dyad", "Child construct", "Parent trait", "M", "SD", "Number of dyads"), Number = TableNumbers[["WithinFamily"]],
+           Title = "Within-Family Correlations Between Child Temperament and Parent Personality Across the Four Assessments", LeftColumns = 3, Where = "supplement",
+           Note = paste0("Each correlation is computed within one family from three or four time points. With no true association, the expected SD of such correlations is .71 with three time points and .58 with four (where the sampling distribution of r is uniform between ", MinusSign, "1 and 1); a flat distribution of these correlations is therefore what the absence of an association predicts."))
+  Say("Intra-dyadic", "Range of mean within-family correlations", paste(FmtNoLead(range(ID$MeanOfCorrelations, na.rm = TRUE)), collapse = " to "))
+  Say("Intra-dyadic", "Range of SDs of within-family correlations (null expectation = .71 with 3 waves, .58 with 4)", paste(FmtNoLead(range(ID$SDOfCorrelations, na.rm = TRUE)), collapse = " to "))
+}
+```
+
+# Counts for the text
+
+```{r}
+# ---- The models ----
+IsPrereg <- !Dg$RatingType_Temp %in% RobustnessInformants
+Say("Models", "Preregistered models: not converged", sum(!Dg$converged & IsPrereg))
+Say("Models", "Preregistered models: converged but inadmissible", sum(Dg$converged & !Dg$admissible & IsPrereg, na.rm = TRUE))
+Say("Models", "Preregistered models: slope estimate not reportable", XofY(sum(!Dg$interpretable & IsPrereg), sum(IsPrereg)))
+Say("Models", "Preregistered models: slope estimate not reportable, by parent and parent trait",
+    paste(Dg |> filter(IsPrereg) |> group_by(RatingType_Pers, Construct_Pers) |> summarise(x = sum(!interpretable), n = n(), .groups = "drop") |>
+            arrange(match(RatingType_Pers, ParentOrder), match(Construct_Pers, TraitOrder)) |>
+            mutate(s = paste0(ParentNames[RatingType_Pers], " ", Construct_Pers, ": ", x, "/", n)) |> pull(s), collapse = "; "))
+
+Say("Models", "Bivariate models fit", nrow(Dg))
+Say("Models", "Models that needed more than 300 iterations: univariate / bivariate",
+    paste(sum(c(Res$UnivariateTemperament$iterations, Res$UnivariateParent$iterations) > 300, na.rm = TRUE), "/", sum(Dg$iterations > 300, na.rm = TRUE)))
+Say("Models", "Of the bivariate models that needed more than 300 iterations: converged / reportable",
+    paste(sum(Dg$iterations > 300 & Dg$converged, na.rm = TRUE), "/", sum(Dg$iterations > 300 & Dg$interpretable, na.rm = TRUE)))
+Say("Models", "Preregistered bivariate models (excludes the robustness source)", sum(Res$Directory$InModeratorSet))
+Say("Models", "Models by tier", paste(names(table(Res$Directory$Tier)), table(Res$Directory$Tier), sep = " = ", collapse = "; "))
+Say("Models", "Not converged", sum(!Dg$converged))
+Say("Models", "Converged but inadmissible", sum(Dg$converged & !Dg$admissible, na.rm = TRUE))
+Say("Models", "Slope estimate not reportable", XofY(sum(!Dg$interpretable), nrow(Dg)))
+Say("Models", "Slope estimate not reportable, by source and parent",
+    paste(Dg |> group_by(RatingType_Temp, RatingType_Pers) |> summarise(x = sum(!interpretable), n = n(), .groups = "drop") |>
+            mutate(s = paste0(InformantNames[RatingType_Temp], " x ", ParentNames[RatingType_Pers], ": ", x, "/", n)) |> pull(s), collapse = "; "))
+Say("Sample", "Families in the analysis file", nrow(Res$JoinedData))
+Say("Sample", "Median N with data from both child and parent, mother models / father models",
+    paste(Dg |> group_by(RatingType_Pers) |> summarise(m = median(N_both, na.rm = TRUE)) |> arrange(match(RatingType_Pers, ParentOrder)) |> pull(m), collapse = " / "))
+
+# ---- The test of the standardized estimate against the test of the covariance ----
+Cross <- Slopes |> left_join(Res$Diagnostics |> select(ModelName, slope_cov_p), by = "ModelName") |> filter(reportable) |>
+  mutate(CovSig = slope_cov_p < Alpha)
+Say("Cross-check", "Reportable slope models where the standardized test and the covariance test disagree at alpha",
+    XofY(sum(Cross$Significant != Cross$CovSig), nrow(Cross)))
+
+# ---- Significant correlations, counted every way the text might need ----
+# CountSig: for each informant x parent, how many of the correlations in d are significant, and how many of those are positive
+CountSig <- function(d, Label) {
+  for (Comp in c("Slope", "Intercept")) {
+    x <- d |> filter(GrowthComponent == Comp) |> group_by(RatingType_Temp, RatingType_Pers) |>
+      summarise(k = sum(Significant), n = n(), pos = sum(Significant & est.std > 0), .groups = "drop")
+    for (r in seq_len(nrow(x))) Say(Label, paste0(ifelse(Comp == "Slope", "Slope-slope", "Level-level"), " significant: ",
+                                                  InformantNames[[as.character(x$RatingType_Temp[r])]], ", ", ParentNames[[as.character(x$RatingType_Pers[r])]]),
+                                    paste0(XofY(x$k[r], x$n[r]), "; positive among significant: ", x$pos[r]))
+  }
+}
+CountSig(Corrs |> filter(Tier != "supplemental_facet"), "All domain pairs (focal + secondary)")
+CountSig(Corrs |> filter(Tier == "supplemental_facet"), "Facet pairs")
+CountSig(Corrs, "All pairs")
+
+# ---- How similar is the PATTERN of correlations across informants? ----
+# Only parent report against child self-report is an independent comparison: the composite contains both,
+# and the mother-only report is part of the parent report.
+# PatternR: across construct pairs, the correlation between the estimates under informant A and under informant B
+# (one growth component, one parent; pairs reportable under both). Returns c(r, n of pairs).
+PatternR <- function(Comp, A, B, P, Rows = Corrs) {
+  d <- Rows |> filter(GrowthComponent == Comp, RatingType_Pers == P, RatingType_Temp %in% c(A, B), reportable) |>
+    select(Construct_Temp, Construct_Pers, RatingType_Temp, est.std) |> pivot_wider(names_from = RatingType_Temp, values_from = est.std) |> drop_na()
+  if (nrow(d) < 4) return(c(r = NA_real_, n = nrow(d)))
+  c(r = cor(d[[A]], d[[B]]), n = nrow(d))
+}
+DomainCorrs <- Corrs |> filter(Tier != "supplemental_facet")
+if (all(c("mom_dad_mean", "child_mean") %in% InformantOrder)) for (Comp in c("Slope", "Intercept")) for (P in ParentOrder) {
+  x <- PatternR(Comp, "mom_dad_mean", "child_mean", P, DomainCorrs)
+  Say("Pattern across sources", paste0("Correlation between the parent-report and child self-report columns, domain pairs, ",
+                                       ifelse(Comp == "Slope", "slope-slope", "level-level"), ", ", ParentNames[[P]]),
+      paste0(FmtNoLead(x[["r"]]), " (", x[["n"]], " pairs)"))
+}
+
+# ---- Patterns in the domain-level grid ----
+# Summaries of the child domain x parent trait pairs that the tables do not show directly: the slope table
+# read by parent trait and by child domain, whether the pairs with larger level correlations also have larger
+# slope correlations, and how the estimates change with who rated the child.
+GridSection <- "Patterns in the domain grid"
+# TallySignificant: "Extraversion = 2; Agreeableness = 2; ...", the significant correlations in each row or column of the grid
+TallySignificant <- function(d, By, Label = identity) {
+  x <- d |> group_by(.data[[By]]) |> summarise(k = sum(Significant), .groups = "drop")
+  paste0(Label(as.character(x[[By]])), " = ", x$k, collapse = "; ")
+}
+for (P in ParentOrder) {
+  PN <- ParentNames[[P]]
+  for (Src in PreregInformants) {
+    SN <- InformantNames[[Src]]
+    # Across the pairs, the correlation between the level-level and the slope-slope estimates (pairs reportable for both)
+    d <- DomainCorrs |> filter(RatingType_Pers == P, RatingType_Temp == Src, reportable) |>
+      select(Construct_Temp, Construct_Pers, GrowthComponent, est.std) |> pivot_wider(names_from = GrowthComponent, values_from = est.std)
+    Both <- all(c("Intercept", "Slope") %in% names(d))
+    if (Both) d <- drop_na(d, Intercept, Slope)
+    Say(GridSection, paste0("Correlation between the level-level and slope-slope columns, ", SN, ", ", PN),
+        if (Both && nrow(d) >= 4) paste0(FmtNoLead(cor(d$Intercept, d$Slope)), " (", nrow(d), " pairs)") else "not computed (fewer than 4 pairs)")
+    # The slope table read by parent trait, and by child domain
+    s <- DomainSlopes |> filter(RatingType_Pers == P, RatingType_Temp == Src)
+    Say(GridSection, paste0("Significant slope-slope correlations by parent trait, ", SN, ", ", PN), TallySignificant(s, "Construct_Pers"))
+    Say(GridSection, paste0("Significant slope-slope correlations by child domain, ", SN, ", ", PN), TallySignificant(s, "Construct_Temp", TempLabel))
+  }
+
+  # The pairs that are significant under the primary informant: what do child self-reports, which share no rater
+  # with the parent's self-report, say about the same pairs?
+  if ("child_mean" %in% InformantOrder && PrimaryInformant != "child_mean") {
+    w <- DomainSlopes |> filter(RatingType_Pers == P, RatingType_Temp %in% c(PrimaryInformant, "child_mean")) |>
+      mutate(Informant = ifelse(RatingType_Temp == PrimaryInformant, "primary", "self")) |>
+      select(Construct_Temp, Construct_Pers, Informant, est.std, ci.lower, ci.upper, Significant, reportable) |>
+      pivot_wider(names_from = Informant, values_from = c(est.std, ci.lower, ci.upper, Significant, reportable))
+    w <- if (all(c("Significant_primary", "reportable_self") %in% names(w))) filter(w, Significant_primary %in% TRUE, reportable_self %in% TRUE) else w[0, ]
+    Prefix <- paste0("Slope pairs significant under the ", PrimaryInformantLabel, ": ")
+    Say(GridSection, paste0(Prefix, "same sign under child self-report; mean |r| ", PrimaryInformantLabel, " / child self-report, ", PN),
+        if (nrow(w) == 0) "no such pairs"
+        else paste0(sum(sign(w$est.std_primary) == sign(w$est.std_self)), " of ", nrow(w), "; ",
+                    FmtNoLead(mean(abs(w$est.std_primary))), " / ", FmtNoLead(mean(abs(w$est.std_self)))))
+    Say(GridSection, paste0(Prefix, "self-report estimate inside the ", PrimaryInformantLabel, " interval; ", PrimaryInformantLabel, " estimate inside the self-report interval, ", PN),
+        if (nrow(w) == 0) "no such pairs"
+        else paste0(sum(w$est.std_self >= w$ci.lower_primary & w$est.std_self <= w$ci.upper_primary), " of ", nrow(w), "; ",
+                    sum(w$est.std_primary >= w$ci.lower_self & w$est.std_primary <= w$ci.upper_self), " of ", nrow(w)))
+  }
+
+  # The conceptually homotypic pairs under every informant, the mother-only report included: the mean estimate,
+  # and in parentheses the number of pairs it averages (those with a reportable estimate)
+  for (Comp in c("Slope", "Intercept")) {
+    f <- Focal |> filter(GrowthComponent == Comp, RatingType_Pers == P, reportable) |>
+      group_by(RatingType_Temp) |> summarise(M = mean(est.std), k = n(), .groups = "drop")
+    Say(GridSection, paste0("Mean ", ifelse(Comp == "Slope", "slope-slope", "level-level"), " correlation of the conceptually homotypic pairs, by informant (pairs averaged), ", PN),
+        paste0(LabelFrom(as.character(f$RatingType_Temp), InformantNames), " = ", FmtNoLead(f$M), " (", f$k, ")", collapse = "; "))
+  }
+
+  # How many of the reported intervals run past the bounds of a correlation?
+  ci <- DomainSlopes |> filter(RatingType_Pers == P, RatingType_Temp %in% PreregInformants, reportable)
+  Say(GridSection, paste0("Reportable slope-slope intervals extending beyond ±1, domain pairs, preregistered informants, ", PN),
+      paste0(sum(ci$ci.lower < -1 | ci$ci.upper > 1), " of ", nrow(ci)))
+}
+
+# ---- Wave-1 disturbance check (script 2) ----
+# Was a wave-1 disturbance at or below zero behind the univariate models that did not converge or were inadmissible?
+W1 <- Res$Wave1DisturbanceCheck
+if (!is.null(W1) && nrow(W1) > 0) {
+  Failed <- W1 |> filter(!reported_converged | !(reported_admissible %in% TRUE))
+  NotPositive <- function(d) d |> filter(check_converged %in% TRUE, w1_disturbance_ci.lower <= 0)
+  Name <- function(d) if (nrow(d) == 0) "none" else paste(paste0(LabelFrom(d$RatingType, c(InformantNames, ParentNames)), " ", TempLabel(d$Construct)), collapse = "; ")
+  Say("Wave-1 disturbance", "Univariate models not converged or inadmissible as reported", paste0(nrow(Failed), ": ", Name(Failed)))
+  Say("Wave-1 disturbance", "Of those, wave-1 disturbance not clearly positive when the scale is set by a loading (interval includes or is below 0)",
+      paste0(nrow(NotPositive(Failed)), ": ", Name(NotPositive(Failed))))
+  Say("Wave-1 disturbance", "Of those, the check itself did not converge or did not apply", sum(!(Failed$check_converged %in% TRUE)))
+  Say("Wave-1 disturbance", "All univariate models with a wave-1 disturbance not clearly positive", paste0(nrow(NotPositive(W1)), " of ", nrow(W1)))
+}
+```
+
+# Checks that fit models
+
+```{r}
+# Same estimator and iteration limit as script 2
+FitLGC <- function(Syntax) lavaan(Syntax, data = Res$JoinedData, missing = "fiml", estimator = "MLR",
+                                  control = list(iter.max = MaxIterations, em.h1.iter.max = 500))
+# Evaluates Expr and saves it under Name, unless a saved copy exists and RefitChecks is FALSE
+CachedCheck <- function(Name, Expr) {
+  File <- Out(paste0(Name, "_", RunStamp, ".rds"))
+  if (!RefitChecks && file.exists(File)) return(readRDS(File))
+  Obj <- Expr; saveRDS(Obj, File); Obj
+}
+SlopeRow <- function(fit) standardizedSolution(fit) |> filter(op == "~~", grepl("Slope$", lhs), grepl("Slope$", rhs), lhs != rhs)
+# The observed variables of a model, split into the child's and the parent's
+ObservedBySide <- function(Syntax) {
+  ov <- lavNames(lavaanify(Syntax), "ov")
+  list(child = ov[!grepl("^[MD]_", ov)], parent = ov[grepl("^[MD]_", ov)])
+}
+FocalPrimary <- Res$Directory |> filter(Tier == "focal", RatingType_Temp == PrimaryInformant)
+```
+
+## A model written by hand, independent of the generator in script 2
+
+Every result in the paper passes through the same model-generating code, so a mistake in that code cannot be seen from inside the pipeline. The model below is written out from the description in the Method section (full strong invariance, linear second-order growth for each person, four covariances between the two people's growth factors) and must reproduce the generated model's fit and slope correlation. It is only comparable for a pair in which neither construct needed a freed loading or intercept, so the first such focal pair is used.
+
+```{r}
+# HandWrittenBivariateLGC: lavaan syntax for one bivariate second-order growth model with full strong invariance,
+# written from the names of the observed variables alone. Shares no code with script 2.
+#   ChildVars, ParentVars   the two people's parcel columns (named ..._W<wave>_..._p<parcel>)
+#   Weights                 the time scores of the four waves
+HandWrittenBivariateLGC <- function(ChildVars, ParentVars, Weights) {
+  OnePerson <- function(Vars, Tag) {
+    Wave <- as.integer(sub(".*_W(\\d)_.*", "\\1", Vars)); Parcel <- as.integer(sub(".*_p(\\d+)$", "\\1", Vars))
+    Waves <- sort(unique(Wave)); Fac <- paste0(Tag, "T", Waves); out <- character()
+    for (t in seq_along(Waves)) {
+      v <- Vars[Wave == Waves[t]]; k <- Parcel[Wave == Waves[t]]
+      out <- c(out, paste0(Fac[t], " =~ NA*", v[1], " + ", paste0(Tag, "L", k, "*", v, collapse = " + ")),   # loadings equal over time
+               paste0(v, " ~ ", Tag, "I", k, "*1"),                                                         # intercepts equal over time
+               paste0(v, " ~~ ", v),                                                                          # residual variances free
+               paste0(Fac[t], " ~ 0*1"),                                                                      # first-order means zero
+               if (t == 1) paste0(Fac[t], " ~~ 1*", Fac[t]) else paste0(Fac[t], " ~~ ", Fac[t]))               # scale set at the first wave
+    }
+    for (kk in sort(unique(Parcel))) {                                                                        # same parcel correlated over time
+      v <- Vars[Parcel == kk][order(Wave[Parcel == kk])]; pr <- combn(v, 2)
+      out <- c(out, paste0(pr[1, ], " ~~ ", pr[2, ]))
+    }
+    c(out,
+      paste0(Tag, "Level =~ ", paste0("1*", Fac, collapse = " + ")),
+      paste0(Tag, "Slope =~ ", paste0(Weights, "*", Fac, collapse = " + ")),
+      paste0(Tag, "Level ~ 0*1"), paste0(Tag, "Slope ~ 1"),
+      paste0(Tag, "Level ~~ ", Tag, "Level"), paste0(Tag, "Slope ~~ ", Tag, "Slope"), paste0(Tag, "Level ~~ ", Tag, "Slope"))
+  }
+  paste(c(OnePerson(ChildVars, "Kid"), OnePerson(ParentVars, "Par"),
+          "KidLevel ~~ ParLevel", "KidSlope ~~ ParSlope", "KidLevel ~~ ParSlope", "ParLevel ~~ KidSlope"), collapse = "\n")
+}
+
+FullyInvariant <- Res$Directory |> filter(Tier == "focal") |>
+  left_join(Res$TemperamentMI |> transmute(RatingType_Temp = RatingType, Construct_Temp = Construct, ChildMI = MI_Status), by = c("RatingType_Temp", "Construct_Temp")) |>
+  left_join(Res$ParentMI |> transmute(RatingType_Pers = RatingType, Construct_Pers = Construct, ParentMI = MI_Status), by = c("RatingType_Pers", "Construct_Pers")) |>
+  filter(ChildMI == "strong", ParentMI == "strong") |>
+  arrange(RatingType_Temp != PrimaryInformant, ModelName)
+
+if (nrow(FullyInvariant) == 0) {
+  Say("Generator check", "Hand-written model", "NOT RUN: no focal pair had full strong invariance for both constructs")
+  warning("Hand-written check not run: every focal pair involves at least one partially invariant construct.")
+} else {
+  Target <- FullyInvariant[1, ]
+  Sides  <- ObservedBySide(Target$Syntax)
+  HandFit <- CachedCheck(paste0("HandWrittenCheckFit_Model", Target$ModelName), FitLGC(HandWrittenBivariateLGC(Sides$child, Sides$parent, Res$SlopeWeights)))
+  Gen  <- Res$Diagnostics |> filter(ModelName == Target$ModelName)
+  GenR <- Res$SlopeSlopeCorrs |> filter(ModelName == Target$ModelName) |> pull(est.std)
+  Hand <- c(chisq = unname(fitMeasures(HandFit, "chisq")), df = unname(fitMeasures(HandFit, "df")), r = SlopeRow(HandFit)$est.std)
+  Agree <- isTRUE(all.equal(Hand[["df"]], Gen$df)) && abs(Hand[["chisq"]] - Gen$chisq) < 0.05 && abs(Hand[["r"]] - GenR) < 0.005
+  print(rbind(HandWritten = round(Hand, 4), Generated = round(c(chisq = Gen$chisq, df = Gen$df, r = GenR), 4)))
+  Say("Generator check", paste0("Hand-written vs generated model (", InformantNames[[Target$RatingType_Temp]], " ", Target$Construct_Temp, " x ",
+                                ParentNames[[Target$RatingType_Pers]], " ", Target$Construct_Pers, ")"),
+      paste0(ifelse(Agree, "AGREE", "DISAGREE"), ": chi-square ", FmtNum(Hand[["chisq"]], 3), " vs ", FmtNum(Gen$chisq, 3), ", df ", Hand[["df"]], " vs ", Gen$df,
+             ", slope r ", FmtNoLead(Hand[["r"]], 3), " vs ", FmtNoLead(GenR, 3)))
+  if (!Agree) warning("The hand-written model does NOT reproduce the generated model. Do not use the tables until this is understood.")
+}
+```
+
+## The focal models under the earlier specification (equal disturbance variances)
+
+The preprint's growth models fixed the wave-specific disturbance variance to the same value at all four ages. Refitting the focal models for the primary informant that way, with everything else as in the current run, shows how much of any change in results is due to that one constraint.
+
+```{r}
+# Rewrites a generated model so that every wave's disturbance variance is fixed to 1 (the earlier specification)
+EqualDisturbanceSyntax <- function(Syntax) gsub("(W\\d\\d\\S+) ~~ NA\\*\\1", "\\1 ~~ 1*\\1", Syntax, perl = TRUE)
+stopifnot("The disturbance lines were not found in the model syntax" = all(EqualDisturbanceSyntax(FocalPrimary$Syntax) != FocalPrimary$Syntax))
+# The saved copy's name carries the primary informant: one made for another informant must not be reused here
+EqualFits <- CachedCheck(paste0("EqualDisturbanceFocalFits_", PrimaryInformant), lapply(FocalPrimary$Syntax, function(s) tryCatch(FitLGC(EqualDisturbanceSyntax(s)), error = function(e) NULL)))
+Old <- map_dfr(seq_along(EqualFits), function(i) {
+  f <- EqualFits[[i]]
+  if (is.null(f) || !lavInspect(f, "converged")) return(tibble(ModelName = FocalPrimary$ModelName[i], old_ok = FALSE))
+  pe <- parameterEstimates(f) |> filter(op == "~~", lhs == rhs, grepl("Slope$", lhs)); s <- SlopeRow(f)
+  vc <- pe$est[grepl("^Child", pe$lhs)]; vp <- pe$est[!grepl("^Child", pe$lhs)]
+  tibble(ModelName = FocalPrimary$ModelName[i], old_r = s$est.std, old_lo = s$ci.lower, old_hi = s$ci.upper, old_p = s$pvalue,
+         old_child_var = vc, old_parent_var = vp,
+         old_ok = suppressWarnings(lavInspect(f, "post.check")) && vc > 0 && vp > 0 && abs(s$est.std) <= 1)
+})
+Cmp <- Slopes |> filter(ModelName %in% FocalPrimary$ModelName) |> left_join(Old, by = "ModelName") |>
+  left_join(Res$Diagnostics |> select(ModelName, child_slope_var, parent_slope_var), by = "ModelName") |> arrange(Construct_Temp, RatingType_Pers)
+Body <- Cmp |> transmute(Pair = paste0(TempLabel(as.character(Construct_Temp)), " – ", Construct_Pers), Parent = LabelFrom(as.character(RatingType_Pers), ParentNames),
+                         Current = Cell, Earlier = FmtRCI(old_r, old_lo, old_hi, old_ok))
+APATable(Body, c("Child domain – parent trait", "Parent", "Disturbance variances free (reported)", "Disturbance variances equal (earlier specification)"),
+         Number = TableNumbers[["EarlierSpecification"]], Title = paste("Focal Slope Correlations From", PrimaryInformantTitle, "Under the Reported and the Earlier Growth-Model Specification"),
+         Note = paste("Values are model-estimated correlations between latent slopes.", CIPhrase,
+                      "A dash indicates a model whose estimate could not be interpreted as a correlation (nonconvergence, an inadmissible solution, a nonpositive slope variance, or an estimate outside ±1)."),
+         LeftColumns = 2, Where = "supplement",
+         BoldMask = cbind(FALSE, FALSE, Cmp$Significant, !is.na(Cmp$old_ok) & Cmp$old_ok & !is.na(Cmp$old_p) & Cmp$old_p < Alpha))
+Say("Specification", paste0("Focal slope models (", PrimaryInformantLabel, ") reportable: current / earlier specification"), paste(sum(Cmp$reportable), "/", sum(Cmp$old_ok, na.rm = TRUE), "of", nrow(Cmp)))
+Say("Specification", paste0("Focal slope models (", PrimaryInformantLabel, ") significant: current / earlier specification"),
+    paste(sum(Cmp$Significant), "/", sum(Cmp$old_ok & Cmp$old_p < Alpha, na.rm = TRUE), "of", nrow(Cmp)))
+```
+
+## Multivariate normality (Mardia)
+
+```{r}
+# Mardia's tests on the indicators of each temperament domain (primary informant) and each parent trait, one person
+# at a time, using families with complete data on that person's indicators. This is the justification for robust
+# (MLR) estimation. The sets are read off the focal models; a parent trait that is in no conceptually homotypic pair
+# (Openness) is in none of those models, so its parcels are taken from the data by name.
+MardiaSets <- bind_rows(lapply(seq_len(nrow(FocalPrimary)), function(i) {
+  S <- ObservedBySide(FocalPrimary$Syntax[i])
+  tibble(Set = c(paste("Child", TempLabel(FocalPrimary$Construct_Temp[i])), paste(ParentNames[[FocalPrimary$RatingType_Pers[i]]], FocalPrimary$Construct_Pers[i])),
+         Vars = list(S$child, S$parent))
+})) |> distinct(Set, .keep_all = TRUE)
+ParcelsOf <- function(P, Trait) paste0(substr(P, 1, 1), "_", rep(sub("W0", "W", Waves), each = 3), "_", substr(Trait, 1, 1), "_p", 1:3)
+for (Trait in setdiff(TraitOrder, FocalPrimary$Construct_Pers)) for (P in ParentOrder) {
+  MardiaSets <- add_row(MardiaSets, Set = paste(ParentNames[[P]], Trait), Vars = list(ParcelsOf(P, Trait)))
+}
+stopifnot(all(unlist(MardiaSets$Vars) %in% names(Res$JoinedData)))
+MardiaResults <- map_dfr(seq_len(nrow(MardiaSets)), function(i) {
+  X <- na.omit(Res$JoinedData[, MardiaSets$Vars[[i]], drop = FALSE])
+  M <- psych::mardia(X, plot = FALSE)
+  tibble(Set = MardiaSets$Set[i], Indicators = ncol(X), N = nrow(X), Skewness = M$b1p, p_skew = M$p.skew, Kurtosis = M$kurtosis, p_kurt = M$p.kurt)
+})
+Body <- MardiaResults |> transmute(Set, Indicators = FmtInt(Indicators), N = FmtInt(N), Skewness = FmtNum(Skewness), `p` = FmtP(p_skew),
+                                   Kurtosis = FmtNum(Kurtosis), `p ` = FmtP(p_kurt))
+APATable(Body, c("Indicator set", "Indicators", "N (complete)", "Mardia skewness", "p", "Mardia kurtosis (z)", "p"), Number = TableNumbers[["Normality"]],
+         Title = "Mardia's Tests of Multivariate Normality for the Temperament Domains and Parent Personality Traits", Where = "supplement",
+         Note = paste0("Computed on families with complete data for the listed indicators (temperament parcels from the ", PrimaryInformantLabel,
+                       " or parent personality parcels across the four assessments)."))
+Say("Normality", "Indicator sets rejecting multivariate normality on skewness or kurtosis",
+    XofY(sum(MardiaResults$p_skew < Alpha | MardiaResults$p_kurt < Alpha), nrow(MardiaResults)))
+```
+
+# Write everything
+
+```{r}
+Say("Software", "lavaan version (script 2 run)", Res$Versions$lavaan)
+Say("Software", "R version (script 2 run)", Res$Versions$R)
+Say("Software", "Growth models built on", Cfg$GrowthModelBasis)
+Say("Software", "Iteration limit for every model", Cfg$MaxIterations)
+
+IsMain <- vapply(AllTables, function(Tb) Tb$Where == "main", logical(1))
+WriteTablesDocx(AllTables[IsMain],  Out(paste0("Tables_MainText_", RunStamp, ".docx")))
+WriteTablesDocx(AllTables[!IsMain], Out(paste0("Tables_Supplement_", RunStamp, ".docx")))
+vapply(AllTables, function(Tb) Tb$Number, character(1))
+
+write.csv(Numbers, Out(paste0("NumbersForText_", RunStamp, ".csv")), row.names = FALSE)
+Lines <- c(paste0("NUMBERS FOR THE TEXT. Run ", RunStamp, if (isTRUE(Cfg$SmokeTest)) "   *** SMOKE TEST RUN: NOT FOR THE MANUSCRIPT ***" else ""),
+           "Every count or statistic quoted in the manuscript should be copied from this file, not typed from a table.", "")
+for (S in unique(Numbers$section)) Lines <- c(Lines, paste0("== ", S, " =="), paste0("  ", Numbers$what[Numbers$section == S], ": ", Numbers$value[Numbers$section == S]), "")
+writeLines(Lines, Out(paste0("NumbersForText_", RunStamp, ".txt")))
+cat(Lines, sep = "\n")
+```
